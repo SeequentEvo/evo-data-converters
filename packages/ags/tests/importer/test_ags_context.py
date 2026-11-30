@@ -95,6 +95,30 @@ def test_validator_rule_5_has_a_quoting_remedy() -> None:
     assert "double quotes" in issue.reason
 
 
+@pytest.mark.parametrize(
+    ("desc", "reason"),
+    [
+        ("UNIT group not found.", "Add a UNIT group that lists every unit used in the file."),
+        ('Unit "m" not found in UNIT group.', "List every unit used in the file in the UNIT group."),
+    ],
+)
+def test_validator_rule_15_asks_for_every_unit_to_be_listed(desc: str, reason: str) -> None:
+    (issue,) = ags4_errors_to_diagnostics({"AGS Format Rule 15": [{"line": "-", "group": "UNIT", "desc": desc}]})
+
+    assert (issue.rule, issue.group, issue.line, issue.reason) == ("AGS Format Rule 15", "UNIT", None, reason)
+    assert '"m"' not in repr(issue)
+
+
+def test_units_missing_from_the_unit_group_fail_validation(valid_ags_path: str, tmp_path: Path) -> None:
+    path = tmp_path / "unlisted.ags"
+    path.write_text(Path(valid_ags_path).read_text().replace('"DATA","m","metre"\n', ""))
+
+    with pytest.raises(AgsFileInvalidException) as error:
+        AgsContext().check_ags_file(str(path))
+
+    assert [(issue.rule, issue.group) for issue in error.value.diagnostics] == [("AGS Format Rule 15", "UNIT")]
+
+
 def test_validator_reports_ags3_without_the_validator_process_error() -> None:
     issues = ags4_errors_to_diagnostics(
         {

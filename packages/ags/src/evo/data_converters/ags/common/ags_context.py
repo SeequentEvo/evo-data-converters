@@ -309,9 +309,6 @@ class AgsContext:
         # 10b: Required fields must not be empty
         # Some TYPE entries may have empty values for legacy compatibility
         "AGS Format Rule 10b",
-        # 15: Each data file shall contain the UNIT GROUP to list all units used within the data file.
-        # Units are not always defined, such as '%'
-        "AGS Format Rule 15",
         # 16: Each data file shall contain the ABBR GROUP when abbreviations have been included in the data file.
         # Abbreviations are not always defined, and sometime erroneously detected.
         "AGS Format Rule 16",
@@ -1245,6 +1242,11 @@ def _validator_row_to_diagnostic(rule: str, row: AgsValidationRow) -> AgsDiagnos
             reason = "A line does not start with a valid AGS data descriptor."
     elif rule == "AGS Format Rule 5":
         reason = "Enclose every AGS field in double quotes."
+    elif rule == "AGS Format Rule 15":
+        if "UNIT group not found" in row["desc"]:
+            reason = "Add a UNIT group that lists every unit used in the file."
+        else:
+            reason = "List every unit used in the file in the UNIT group."
     else:
         reason = f"Correct the AGS file to comply with {rule}."
     return AgsDiagnostic(

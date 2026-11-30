@@ -56,6 +56,14 @@
 "DATA","U001","Example Unit"
 "DATA","yyyy-mm-dd","year month day"
 "DATA","yyyy-mm-ddThh:mm","year month day hour minute"
+"DATA","%","percentage"
+"DATA","MN/m2","meganewton per square metre"
+"DATA","cm2","square centimetre"
+"DATA","kN/m2","kilonewton per square metre"
+"DATA","m","metre"
+"DATA","mm","millimetre"
+"DATA","mm/s","millimetre per second"
+"DATA","yy-mm-ddThh:hh","year month day hour minute"
 
 
 "GROUP","LOCA"

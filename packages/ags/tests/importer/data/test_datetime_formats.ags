@@ -1,7 +1,7 @@
 "GROUP","PROJ"
 "HEADING","PROJ_ID","PROJ_NAME"
-"UNIT","","X"
-"TYPE","ID",""
+"UNIT","",""
+"TYPE","ID","X"
 "DATA","TEST-DT","Datetime Test Project"
 
 "GROUP","TRAN"
@@ -30,8 +30,8 @@
 
 "GROUP","LOCA"
 "HEADING","LOCA_ID","LOCA_TYPE"
-"UNIT","","X"
-"TYPE","ID",""
+"UNIT","",""
+"TYPE","ID","X"
 "DATA","BH1","Borehole"
 
 "GROUP","SCPG"
@@ -45,3 +45,12 @@
 "UNIT","","","m"
 "TYPE","ID","X","2DP"
 "DATA","BH1","CPT01","1.50"
+
+"GROUP","UNIT"
+"HEADING","UNIT_UNIT","UNIT_DESC"
+"UNIT","",""
+"TYPE","ID","X"
+"DATA","hhmm","hours minutes"
+"DATA","m","metre"
+"DATA","yy-mm-ddThh:hh","year month day hour minute"
+"DATA","yyyy-mm-dd","year month day"

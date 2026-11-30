@@ -52,3 +52,5 @@
 "DATA","U001","Example Unit"
 "DATA","yyyy-mm-dd","year month day"
 "DATA","yyyy-mm-ddThh:mm","year month day hour minute"
+"DATA","m","metre"
+"DATA","yy-mm-ddThh:hh","year month day hour minute"

@@ -24,7 +24,7 @@ from evo.objects.typed import DownholeCollectionData
 
 
 def with_units(source: str, destination: Path, **units: str) -> Path:
-    """Copy a fixture, changing only the specified headings' UNIT entries."""
+    """Copy a fixture, changing only the specified headings' UNIT entries and listing them in the UNIT group."""
     with Path(source).open(newline="") as src, destination.open("w", newline="") as dst:
         writer = csv.writer(dst, quoting=csv.QUOTE_ALL)
         headings: list[str] = []
@@ -34,7 +34,32 @@ def with_units(source: str, destination: Path, **units: str) -> Path:
             elif row and row[0] == "UNIT":
                 row = [units.get(heading, value) for heading, value in zip(headings, row, strict=True)]
             writer.writerow(row)
+    list_units(destination, *units.values())
     return destination
+
+
+def list_units(filepath: Path, *units: str) -> None:
+    """Add units to the file's UNIT group, which must list every unit used (AGS Format Rule 15)."""
+    with filepath.open(newline="") as src:
+        rows = list(csv.reader(src))
+
+    group = ""
+    listed: set[str] = set()
+    end: int | None = None
+    for index, row in enumerate(rows):
+        if not row:
+            continue
+        if row[0] == "GROUP":
+            group = row[1]
+        elif group == "UNIT":
+            end = index + 1
+            if row[0] == "DATA":
+                listed.add(row[1])
+    assert end is not None, f"{filepath.name} has no UNIT group"
+
+    rows[end:end] = [["DATA", unit, unit] for unit in dict.fromkeys(units) if unit and unit not in listed]
+    with filepath.open("w", newline="") as dst:
+        csv.writer(dst, quoting=csv.QUOTE_ALL).writerows(rows)
 
 
 def set_loca_reference(filepath: Path, column: str, value: str) -> None:
@@ -102,6 +127,7 @@ def test_collections_keep_source_units_while_path_and_final_depths_use_the_crs_u
             '"UNIT","","mm","cm","deg","deg"\n"TYPE","ID","2DP","2DP","0DP","0DP"\n'
             '"DATA","CPT-14","10.00","2.00","135","45"\n'
         )
+    list_units(path, "deg")
     (dhc,) = asyncio.run(convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False))
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.distance_unit == "m"
@@ -234,6 +260,43 @@ def test_unusable_linear_unit_rejects_only_its_source(
     assert issue.sources == (AgsSource(0, bad.name),)
     assert column in issue.reason
     assert (repr(unit) if unit else "no unit") in issue.reason
+
+
+@pytest.mark.parametrize(
+    ("remove", "reason"),
+    [
+        ('"DATA","m","metre"\n', "List every unit used in the file in the UNIT group."),
+        ("UNIT group", "Add a UNIT group that lists every unit used in the file."),
+    ],
+)
+def test_units_missing_from_the_unit_group_reject_only_their_source(
+    evo_metadata: EvoWorkspaceMetadata, multiple_pushes_ags_path: str, tmp_path: Path, remove: str, reason: str
+) -> None:
+    # AGS Format Rule 15: no unit is assumed, so a file that does not list its units is not imported.
+    text = Path(multiple_pushes_ags_path).read_text()
+    if remove == "UNIT group":
+        text = text[: text.index('"GROUP","UNIT"')]
+    else:
+        assert remove in text
+        text = text.replace(remove, "")
+    bad = tmp_path / "bad.ags"
+    bad.write_text(text)
+
+    issues: list[AgsDiagnostic] = []
+    (dhc,) = asyncio.run(
+        convert_ags(
+            [str(bad), multiple_pushes_ags_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
+            diagnostics=issues,
+        )
+    )
+    assert dhc.name == "multiple_pushes"
+    assert issues
+    assert {(issue.code, issue.severity, issue.rule, issue.group, issue.reason) for issue in issues} == {
+        ("invalid_file_format", "error", "AGS Format Rule 15", "UNIT", reason)
+    }
+    assert all(issue.sources == (AgsSource(0, bad.name),) for issue in issues)
 
 
 def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(

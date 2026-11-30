@@ -62,3 +62,11 @@
 "DATA","BH03","0.00","10.00","Gravel"
 "DATA","BH04","0.00","10.00","Clay"
 "DATA","BH05","0.00","10.00","Sand"
+
+"GROUP","UNIT"
+"HEADING","UNIT_UNIT","UNIT_DESC"
+"UNIT","",""
+"TYPE","ID","X"
+"DATA","MN/m2","meganewton per square metre"
+"DATA","m","metre"
+"DATA","yyyy-mm-dd","year month day"

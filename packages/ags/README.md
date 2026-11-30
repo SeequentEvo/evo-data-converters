@@ -118,7 +118,9 @@ for issue in issues:
   consistent positioning.
 - Grid coordinates and latitude/longitude are supported. Coordinates should match their declared reference.
   No reprojection or vertical datum conversion is performed.
-- Use recognised length units for grid coordinates and depths, and degrees or radians for longitude/latitude.
+- List all declared units in the `UNIT` group (AGS Rule 15). Depths need recognised length units; metres are not
+  assumed. Files that fail these checks are skipped with `diagnostics`, while other valid files can still import.
+- Use recognised length units for grid coordinates, and degrees or radians for longitude/latitude.
   Coordinates without a usable unit are kept as extra data, but are not used to position holes.
 - Final hole depth comes from the deepest imported CPT reading or geological interval. The recorded final depth
   (`LOCA_FDEP`) is kept as extra data, not used to override it.
