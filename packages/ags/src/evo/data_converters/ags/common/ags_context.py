@@ -336,6 +336,8 @@ class AgsContext:
     INTERVAL_COLUMNS: dict[str, tuple[str, str]] = {SCPP: ("SCPP_TOP", "SCPP_BASE"), GEOL: ("GEOL_TOP", "GEOL_BASE")}
     # Groups whose rows are combined when merging contexts, the other groups are kept from the first context
     MERGED_GROUPS: tuple[str, ...] = (LOCA, SCPG, HORN, *MEASUREMENT_GROUPS)
+    # Columns identifying a row of a merged group, rows of the other merged groups are compared on all columns
+    MERGE_KEYS: dict[str, tuple[str, ...]] = {LOCA: ("LOCA_ID",), SCPG: ("LOCA_ID", "SCPG_TESN")}
 
     # AGS validation rules that are ignored during file checks
     IGNORED_RULES: tuple[str, ...] = (
@@ -1139,10 +1141,10 @@ class AgsContext:
 
         Merging strategy:
         - Metadata-like tables (e.g., PROJ, UNIT): Keep from self
-        - LOCA: Concatenate, check for duplicate LOCA_ID
-        - SCPG: Concatenate, check for duplicate (LOCA_ID, SCPG_TESN) pairs
-        - HORN: Concatenate all rows for dip/azimuth measurements
-        - Measurement tables (SCPT, SCPP, GEOL): Concatenate all rows
+        - LOCA: Concatenate, dropping rows with a duplicate LOCA_ID
+        - SCPG: Concatenate, dropping rows with a duplicate (LOCA_ID, SCPG_TESN) pair
+        - HORN and measurement tables (SCPT, SCPP, GEOL): Concatenate, dropping duplicate rows
+        - Duplicates are dropped with a warning, keeping the rows from self
         - Units of the merged groups: Combine per column, keeping the unit from self. A populated LOCA geometry
           column without a unit stays without a unit, so it is not used to position holes.
 
@@ -1162,112 +1164,53 @@ class AgsContext:
         for issue in issues:
             logger.warning(f"Merging AgsContext instances: {issue}")
 
-        # LOCA table: concatenate and check for duplicates
-        self._merge_loca(other)
-
-        # SCPG table: concatenate and check for duplicate (LOCA_ID, SCPG_TESN) pairs
-        self._merge_scpg(other)
-
-        # HORN table: contains dip/azimuth measurements, concatenate all rows
-        self._merge_measurement_table(HORN, other)
-
-        # Measurement tables: concatenate all rows
-        for group in self.MEASUREMENT_GROUPS:
-            self._merge_measurement_table(group, other)
+        # Tables: concatenate rows of the merged groups, dropping duplicates
+        for group in self.MERGED_GROUPS:
+            self._merge_group(group, other, self.MERGE_KEYS.get(group))
 
         # Units: a column may only have a unit declared in one of the contexts
         for group, units in merged_units.items():
             self.set_units(group, units)
 
-    def _merge_loca(self, other: "AgsContext") -> None:
-        """Merge LOCA tables from another AgsContext into this one.
+    def _merge_group(self, group: str, other: "AgsContext", keys: tuple[str, ...] | None = None) -> None:
+        """Merge the table and headings of a group from another AgsContext into this one.
 
-        Checks for duplicate LOCA_ID values and if so, keeps rows from self.
-        All unique rows are concatenated.
+        Rows of both tables are concatenated. A row duplicating an earlier row is dropped with a warning, so the
+        rows from self are kept. Rows are compared on the key columns if given, otherwise on all columns.
 
-        :param other: The AgsContext to merge LOCA table from
+        :param group: The group to merge (e.g., LOCA, SCPT)
+        :param other: The AgsContext to merge the group from
+        :param keys: Columns identifying a row, or None to compare whole rows
         """
-        self_loca = self.get_table(LOCA)
-        other_loca = other.get_table(LOCA)
+        if group not in other.tables:
+            return
+        if group not in self.tables:
+            self.set_table(group, other.get_table(group).copy())
+            self.set_heading(group, other.get_headings(group))
+            return
 
-        # Concatenate and remove duplicates, keeping first occurrence (from self)
-        merged_loca = pd.concat([self_loca, other_loca], ignore_index=True)
-
-        # Check for duplicates before dropping them
-        duplicate_ids = merged_loca[merged_loca.duplicated(subset=["LOCA_ID"], keep="first")]["LOCA_ID"].tolist()
-        if duplicate_ids:
-            logger.warning(
-                f"Found {len(duplicate_ids)} duplicate LOCA_ID values "
-                f"when merging contexts. Keeping rows from first context. "
-                f"Duplicate IDs: {duplicate_ids}"
-            )
-
-        merged_loca = merged_loca.drop_duplicates(subset=["LOCA_ID"], keep="first", ignore_index=True)
-        self.set_table(LOCA, merged_loca)
-
-        # Merge headings (union of both)
-        merged_headings = list(dict.fromkeys(self.get_headings(LOCA) + other.get_headings(LOCA)))
-        self.set_heading(LOCA, merged_headings)
-
-    def _merge_scpg(self, other: "AgsContext") -> None:
-        """Merge SCPG tables from another AgsContext into this one.
-
-        Checks for duplicate (LOCA_ID, SCPG_TESN) pairs and if so, keeps rows from self.
-        All unique rows are concatenated.
-
-        :param other: The AgsContext to merge SCPG table from
-        """
-        self_scpg = self.get_table(SCPG)
-        other_scpg = other.get_table(SCPG)
-
-        # Concatenate and remove duplicates, keeping first occurrence (from self)
-        merged_scpg = pd.concat([self_scpg, other_scpg], ignore_index=True)
-
-        # Check for duplicates before dropping them
-        duplicate_count = merged_scpg.duplicated(subset=["LOCA_ID", "SCPG_TESN"], keep="first").sum()
-        if duplicate_count > 0:
-            logger.warning(
-                f"Found {duplicate_count} duplicate (LOCA_ID, SCPG_TESN) pairs "
-                f"when merging contexts. Keeping rows from first context."
-            )
-
-        merged_scpg = merged_scpg.drop_duplicates(subset=["LOCA_ID", "SCPG_TESN"], keep="first", ignore_index=True)
-        self.set_table(SCPG, merged_scpg)
-
-        # Merge headings
-        merged_headings = list(dict.fromkeys(self.get_headings(SCPG) + other.get_headings(SCPG)))
-        self.set_heading(SCPG, merged_headings)
-
-    def _merge_measurement_table(self, group: str, other: "AgsContext") -> None:
-        """Merge a measurement table from another AgsContext into this one.
-
-        Concatenates all rows from both tables, removing duplicate rows with a warning.
-
-        :param group: The measurement group name to merge (e.g., SCPT, SCPP)
-        :param other: The AgsContext to merge the measurement table from
-        """
-        if group in other.tables:
-            if group in self.tables:
-                self_table = self.get_table(group)
-                other_table = other.get_table(group)
-
-                # Concatenate and remove duplicates
-                merged_table = pd.concat([self_table, other_table], ignore_index=True)
-                duplicate_count = merged_table.duplicated().sum()
-                if duplicate_count > 0:
-                    logger.warning(
-                        f"Found {duplicate_count} duplicate {group} rows when merging contexts. Keeping one of each."
-                    )
-                merged_table = merged_table.drop_duplicates(ignore_index=True)
-                self.set_table(group, merged_table)
-
-                # Merge headings
-                merged_headings = list(dict.fromkeys(self.get_headings(group) + other.get_headings(group)))
-                self.set_heading(group, merged_headings)
+        merged = pd.concat([self.get_table(group), other.get_table(group)], ignore_index=True)
+        duplicated = merged.duplicated(subset=list(keys) if keys else None, keep="first")
+        duplicate_count = int(duplicated.sum())
+        if duplicate_count:
+            if not keys:
+                logger.warning(
+                    f"Found {duplicate_count} duplicate {group} rows when merging contexts. Keeping one of each."
+                )
             else:
-                # Add table and headings from other
-                self.set_table(group, other.get_table(group).copy())
-                self.set_heading(group, other.get_headings(group))
+                if len(keys) == 1:
+                    description = f"{keys[0]} values"
+                    duplicate_ids = merged.loc[duplicated, keys[0]].tolist()
+                else:
+                    description = f"({', '.join(keys)}) pairs"
+                    duplicate_ids = list(merged.loc[duplicated, list(keys)].itertuples(index=False, name=None))
+                logger.warning(
+                    f"Found {duplicate_count} duplicate {description} when merging contexts. "
+                    f"Keeping rows from first context. Duplicate IDs: {duplicate_ids}"
+                )
+
+        self.set_table(group, merged.loc[~duplicated].reset_index(drop=True))
+        self.set_heading(group, list(dict.fromkeys(self.get_headings(group) + other.get_headings(group))))
 
 
 def ags4_errors_to_str(errors: dict[str, list[AgsValidationRow]]) -> str:

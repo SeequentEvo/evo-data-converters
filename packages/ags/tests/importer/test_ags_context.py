@@ -19,6 +19,7 @@ from python_ags4.AGS4 import AGS4Error
 from evo.data_converters.ags.common import AgsContext, AgsFileInvalidException, AgsIncompatibleMergeError
 from evo.data_converters.ags.common.ags_context import (
     DMS_UNIT,
+    HORN,
     LOCA,
     PARSE_FAILURE_REASON,
     PROJ,
@@ -1113,3 +1114,48 @@ def test_duplicate_measurement_rows_during_merge_warn(valid_ags_1a_path, caplog)
 
     assert f"Found {scpt_rows} duplicate SCPT rows when merging contexts. Keeping one of each." in caplog.text
     assert len(context1.get_table(SCPT)) == scpt_rows
+
+
+def test_duplicate_scpg_tests_during_merge_keep_first(caplog: pytest.LogCaptureFixture) -> None:
+    """SCPG rows repeating a (LOCA_ID, SCPG_TESN) pair are dropped with a warning, keeping the first context's"""
+    first = _context_for_merge("national", loca_ids=["BH01", "BH02", "BH03"], LOCA_GREF=["OSGB"] * 3)
+    first.get_table(SCPG)["SCPG_TYPE"] = "first"
+    second = _context_for_merge("national", loca_ids=["BH03", "BH04", "BH05"], LOCA_GREF=["OSGB"] * 3)
+    second.set_table(
+        SCPG, pd.DataFrame({"LOCA_ID": ["BH03", "BH03", "BH04"], "SCPG_TESN": ["1", "2", "1"], "SCPG_TYPE": "second"})
+    )
+
+    with caplog.at_level("WARNING"):
+        first.merge(other=second)
+
+    assert (
+        "Found 1 duplicate (LOCA_ID, SCPG_TESN) pairs when merging contexts. Keeping rows from first context. "
+        "Duplicate IDs: [('BH03', '1')]"
+    ) in caplog.text
+    scpg = first.get_table(SCPG)
+    assert list(scpg[["LOCA_ID", "SCPG_TESN", "SCPG_TYPE"]].itertuples(index=False, name=None)) == [
+        ("BH01", "1", "first"),
+        ("BH02", "1", "first"),
+        ("BH03", "1", "first"),
+        ("BH03", "2", "second"),
+        ("BH04", "1", "second"),
+    ]
+
+
+def test_merge_copies_a_group_only_in_the_other_context() -> None:
+    """A merged group only in the other context is copied, and one only in this context is kept"""
+    first = _context_for_merge("national", loca_ids=["BH01", "BH02", "BH03"], LOCA_GREF=["OSGB"] * 3)
+    scpt = pd.DataFrame({"LOCA_ID": ["BH01"], "SCPG_TESN": ["1"], "SCPT_DPTH": [1.0]})
+    first.set_table(SCPT, scpt.copy())
+    second = _context_for_merge("national", loca_ids=["BH04", "BH05", "BH06"], LOCA_GREF=["OSGB"] * 3)
+    horn = pd.DataFrame({"LOCA_ID": ["BH04"], "HORN_TOP": [0.0], "HORN_BASE": [5.0], "HORN_ORNT": [90.0]})
+    second.set_table(HORN, horn)
+    second.set_heading(HORN, list(horn.columns))
+
+    first.merge(other=second)
+
+    assert first.get_table(HORN).equals(horn)
+    assert first.get_table(HORN) is not horn
+    assert first.get_headings(HORN) == list(horn.columns)
+    assert first.get_table(SCPT).equals(scpt)
+    assert SCPT not in second.tables
