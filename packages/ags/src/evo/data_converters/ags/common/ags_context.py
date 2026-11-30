@@ -411,6 +411,8 @@ class AgsContext:
         **INTERVAL_COLUMNS,
         HORN: ("HORN_TOP", "HORN_BASE"),
     }
+    # Angles that orient the hole paths, in degrees or radians
+    ANGULAR_COLUMNS: dict[str, tuple[str, ...]] = {HORN: ("HORN_INCL", "HORN_ORNT")}
     # LOCA columns that can position holes, used only when they have a usable unit
     GEOMETRY_COLUMNS: tuple[str, ...] = (*LINEAR_COLUMNS[LOCA], *COORDINATE_COLUMNS_BY_FAMILY["geographic"])
 
@@ -610,10 +612,10 @@ class AgsContext:
         """Return the source units of the geometry columns, keeping the original units on the source attributes.
 
         LOCA columns without a usable unit are left out; they are only rejected when a hole needs them to be
-        positioned, see resolve_coordinates. The depth columns of the other groups are checked here.
+        positioned, see resolve_coordinates. The depth and angle columns of the other groups are checked here.
         """
         if group != LOCA:
-            return cls.linear_units(group, table, units)
+            return {**cls.linear_units(group, table, units), **cls.angular_units(group, table, units)}
         return {
             column: unit
             for column in cls.GEOMETRY_COLUMNS
@@ -629,7 +631,7 @@ class AgsContext:
 
     @classmethod
     def _unusable_unit_hint(cls, group: str, column: str) -> str:
-        if column in cls.COORDINATE_COLUMNS_BY_FAMILY["geographic"]:
+        if column in cls.COORDINATE_COLUMNS_BY_FAMILY["geographic"] or column in cls.ANGULAR_COLUMNS.get(group, ()):
             return f"Specify degrees or radians in the {group} UNIT row."
         return f"Specify an Evo length unit in the {group} UNIT row."
 
@@ -655,6 +657,24 @@ class AgsContext:
             unit = units.get(column, "")
             if unit in EVO_LENGTH_UNITS:
                 declared[column] = unit
+            elif _populated(table[column]).any():
+                raise AgsFileInvalidException(
+                    f"{column} has {_unit_problem(unit)}. {cls._unusable_unit_hint(group, column)}",
+                    code="invalid_coordinates",
+                    group=group,
+                )
+        return declared
+
+    @classmethod
+    def angular_units(cls, group: str, table: pd.DataFrame, units: dict[str, str]) -> dict[str, str]:
+        """Return "dega" or "rad" for the angle columns of a group, rejecting a populated column in any other unit."""
+        declared: dict[str, str] = {}
+        for column in cls.ANGULAR_COLUMNS.get(group, ()):
+            if column not in table:
+                continue
+            unit = units.get(column, "")
+            if (angular_unit := GEOGRAPHIC_UNITS.get(unit)) is not None:
+                declared[column] = angular_unit
             elif _populated(table[column]).any():
                 raise AgsFileInvalidException(
                     f"{column} has {_unit_problem(unit)}. {cls._unusable_unit_hint(group, column)}",

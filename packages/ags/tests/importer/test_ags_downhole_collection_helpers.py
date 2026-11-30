@@ -23,7 +23,9 @@ from evo.data_converters.ags.importer.ags_to_downhole_collection import (
     build_path,
     describe_units,
     hole_chunks,
+    orient_stations,
     path_stations,
+    prepare_horn,
     prepare_measurements,
     to_evo_crs,
     to_evo_unit,
@@ -242,35 +244,32 @@ class TestMeasurements:
         assert "Dropping 1 rows with unmatched LOCA_ID in measurement table SCPT" in caplog.text
 
 
+def horn_intervals(*rows: tuple[int, float, float, float, float]) -> pd.DataFrame:
+    """Build prepared HORN intervals from (hole_index, top, base, dip, azimuth) rows."""
+    columns = ["hole_index", "HORN_TOP", "HORN_BASE", "dip", "azimuth"]
+    return pd.DataFrame(list(rows), columns=columns).astype({"hole_index": "int64"})
+
+
 class TestPathHelpers:
-    def test_path_stations_drops_missing_depths_and_uses_vertical_defaults(self):
+    def test_path_stations_drops_missing_depths(self):
         measurements = pd.DataFrame(
             {"hole_index": [1, 1, 2], "LOCA_ID": ["BH01", "BH01", "BH02"], "SCPT_DPTH": [1.0, np.nan, 2.0]}
         )
 
-        result = path_stations(measurements, "SCPT_DPTH", pd.DataFrame())
+        result = path_stations(measurements, "SCPT_DPTH")
 
-        assert result[["hole_index", "distance", "dip", "azimuth"]].values.tolist() == [
-            [1, 1.0, 90.0, 0.0],
-            [2, 2.0, 90.0, 0.0],
-        ]
+        assert result.columns.tolist() == ["hole_index", "distance"]
+        assert result.values.tolist() == [[1, 1.0], [2, 2.0]]
 
-    def test_build_path_keeps_station_order_and_adds_vertical_stations_at_final_depth(self):
+    def test_build_path_orders_stations_by_depth_and_adds_vertical_stations_at_final_depth(self):
         collars = pd.DataFrame({"hole_index": [1, 2, 3, 4], "final_depth": [2.0, 8.0, np.nan, 0.0]})
-        stations = pd.DataFrame(
-            {
-                "hole_index": [1, 1],
-                "distance": [2.0, 1.0],
-                "dip": [80.0, 80.0],
-                "azimuth": [10.0, 10.0],
-            }
-        )
+        stations = pd.DataFrame({"hole_index": [1, 1], "distance": [2.0, 1.0]})
 
         path, holes = build_path(collars, stations)
 
         assert path[["distance", "dip", "azimuth"]].values.tolist() == [
-            [2.0, 80.0, 10.0],
-            [1.0, 80.0, 10.0],
+            [1.0, 90.0, 0.0],
+            [2.0, 90.0, 0.0],
             [8.0, 90.0, 0.0],
         ]
         assert holes[["hole_index", "offset", "count"]].values.tolist() == [
@@ -289,3 +288,128 @@ class TestPathHelpers:
         assert path.columns.tolist() == ["distance", "dip", "azimuth"]
         assert path.empty
         assert holes["count"].tolist() == [0, 0]
+
+
+class TestHornOrientation:
+    def test_horn_boundaries_become_stations_oriented_by_their_interval(self, caplog):
+        collars = pd.DataFrame({"hole_index": [1], "final_depth": [10.0]})
+        stations = pd.DataFrame({"hole_index": [1, 1, 1], "distance": [0.0, 4.0, 10.0]})
+
+        with caplog.at_level(logging.INFO):
+            path, holes = build_path(collars, stations, horn_intervals((1, 2.0, 6.0, 60.0, 30.0)))
+
+        assert path.values.tolist() == [
+            [0.0, 90.0, 0.0],
+            [2.0, 90.0, 0.0],
+            [4.0, 60.0, 30.0],
+            [6.0, 60.0, 30.0],
+            [10.0, 90.0, 0.0],
+        ]
+        assert holes[["hole_index", "offset", "count"]].values.tolist() == [[1, 0, 5]]
+        assert "2 path stations outside HORN intervals, assuming vertical" in caplog.text
+
+    def test_last_station_at_horn_base_keeps_the_interval_orientation(self):
+        collars = pd.DataFrame({"hole_index": [1], "final_depth": [10.0]})
+        stations = pd.DataFrame({"hole_index": [1, 1], "distance": [5.0, 10.0]})
+
+        path, _ = build_path(collars, stations, horn_intervals((1, 0.0, 10.0, 70.0, 45.0)))
+
+        assert path.values.tolist() == [[5.0, 70.0, 45.0], [10.0, 70.0, 45.0]]
+
+    def test_horn_orients_holes_without_stations(self):
+        collars = pd.DataFrame({"hole_index": [1, 2], "final_depth": [10.0, np.nan]})
+        horn = horn_intervals((1, 0.0, 10.0, 60.0, 90.0), (2, 3.0, 5.0, 50.0, 180.0))
+
+        path, holes = build_path(collars, None, horn)
+
+        assert path.values.tolist() == [[10.0, 60.0, 90.0], [3.0, 90.0, 0.0], [5.0, 50.0, 180.0]]
+        assert holes[["hole_index", "offset", "count"]].values.tolist() == [[1, 0, 1], [2, 1, 2]]
+
+    def test_stations_without_length_take_the_orientation_of_a_neighbour(self):
+        stations = pd.DataFrame({"hole_index": [1, 1, 1, 1], "distance": [0.0, 3.0, 8.0, 8.0]})
+        horn = horn_intervals((1, 0.0, 3.0, 60.0, 30.0), (1, 3.0, 8.0, 70.0, 40.0))
+
+        result = orient_stations(stations, horn)
+
+        assert result[["dip", "azimuth"]].values.tolist() == [[60.0, 30.0], [60.0, 30.0], [70.0, 40.0], [70.0, 40.0]]
+
+    def test_overlapping_intervals_use_the_one_with_the_deepest_top(self):
+        collars = pd.DataFrame({"hole_index": [1], "final_depth": [10.0]})
+        stations = pd.DataFrame({"hole_index": [1, 1, 1], "distance": [2.0, 5.0, 8.0]})
+        horn = horn_intervals((1, 0.0, 10.0, 60.0, 30.0), (1, 4.0, 6.0, 80.0, 90.0))
+
+        path, _ = build_path(collars, stations, horn)
+
+        assert path.values.tolist() == [
+            [2.0, 60.0, 30.0],
+            [4.0, 60.0, 30.0],
+            [5.0, 80.0, 90.0],
+            [6.0, 80.0, 90.0],
+            [8.0, 60.0, 30.0],
+            [10.0, 60.0, 30.0],
+        ]
+
+    def test_intervals_only_orient_their_own_hole(self):
+        stations = pd.DataFrame({"hole_index": [1, 2], "distance": [5.0, 5.0]})
+
+        result = orient_stations(stations, horn_intervals((2, 0.0, 10.0, 75.0, 180.0)))
+
+        assert result[["hole_index", "dip", "azimuth"]].values.tolist() == [[1, 90.0, 0.0], [2, 75.0, 180.0]]
+
+
+class TestPrepareHorn:
+    collars = pd.DataFrame({"LOCA_ID": ["BH01", "BH02"], "hole_index": [1, 2]})
+
+    def test_scales_depths_to_the_distance_unit_and_converts_radians(self):
+        horn = pd.DataFrame(
+            {
+                "LOCA_ID": ["BH02", "BH01"],
+                "HORN_TOP": pd.Series([300, 100], dtype="object"),
+                "HORN_BASE": pd.Series([400, 200], dtype="object"),
+                "HORN_INCL": [np.pi / 3, np.pi / 2],
+                "HORN_ORNT": [np.pi / 2, np.pi],
+            }
+        )
+        units = {"HORN_TOP": "cm", "HORN_BASE": "cm", "HORN_INCL": "rad", "HORN_ORNT": "rad"}
+
+        result = prepare_horn(horn, units, self.collars, "m")
+
+        assert result.columns.tolist() == ["hole_index", "HORN_TOP", "HORN_BASE", "dip", "azimuth"]
+        np.testing.assert_allclose(
+            result.to_numpy(dtype=float), [[1, 1.0, 2.0, 90.0, 180.0], [2, 3.0, 4.0, 60.0, 90.0]]
+        )
+        assert result.dtypes.astype(str).tolist() == ["int64", "float64", "float64", "float64", "float64"]
+
+    def test_drops_rows_without_a_usable_interval_or_collar(self, caplog):
+        horn = pd.DataFrame(
+            {
+                "LOCA_ID": ["BH01", "BH01", "BH01", "BH01", "BH03"],
+                "HORN_TOP": pd.Series([0.0, pd.NA, 5.0, 1.0, 0.0], dtype="object"),
+                "HORN_BASE": [5.0, 10.0, 5.0, 2.0, 5.0],
+                "HORN_INCL": pd.Series([60.0, 60.0, 60.0, "steep", 60.0], dtype="object"),
+                "HORN_ORNT": [30.0, 30.0, 30.0, 30.0, 30.0],
+            }
+        )
+        units = {"HORN_TOP": "m", "HORN_BASE": "m", "HORN_INCL": "dega", "HORN_ORNT": "dega"}
+
+        with caplog.at_level(logging.WARNING):
+            result = prepare_horn(horn, units, self.collars, "m")
+
+        assert result.values.tolist() == [[1, 0.0, 5.0, 60.0, 30.0]]
+        assert "Ignoring 3 HORN rows that do not have a numeric HORN_TOP above HORN_BASE" in caplog.text
+
+    def test_missing_columns_ignore_the_group_with_a_warning(self, caplog):
+        horn = pd.DataFrame({"LOCA_ID": ["BH01"], "HORN_TOP": [0.0], "HORN_BASE": [5.0], "HORN_INCL": [60.0]})
+
+        with caplog.at_level(logging.WARNING):
+            result = prepare_horn(horn, {}, self.collars, "m")
+
+        assert result.empty
+        assert result.columns.tolist() == ["hole_index", "HORN_TOP", "HORN_BASE", "dip", "azimuth"]
+        assert "Ignoring AGS group HORN, it has no HORN_ORNT column" in caplog.text
+
+    def test_empty_table_has_no_intervals(self):
+        result = prepare_horn(pd.DataFrame(), {}, self.collars, "m")
+
+        assert result.empty
+        assert result.dtypes.astype(str).tolist() == ["int64", "float64", "float64", "float64", "float64"]

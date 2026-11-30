@@ -11,6 +11,7 @@
 
 import logging
 
+import numpy as np
 import pandas as pd
 import pytest
 from pyproj import CRS
@@ -19,9 +20,6 @@ from evo.data_converters.ags.common import AgsContext, AgsFileInvalidException
 from evo.data_converters.ags.common.ags_context import GEOL, HORN, LOCA, SCPG, SCPP, SCPT
 from evo.data_converters.ags.diagnostics import AgsDiagnostic
 from evo.data_converters.ags.importer.ags_to_downhole_collection import (
-    DEFAULT_AZIMUTH,
-    DEFAULT_DIP,
-    calculate_dip_and_azimuth,
     create_from_parsed_ags,
 )
 from evo.objects.typed import (
@@ -342,6 +340,19 @@ class TestCreateFromParsedAgs:
         assert box.min_z == pytest.approx(-10.98)
         assert box.max_z == pytest.approx(5.0)
 
+    @staticmethod
+    def with_horn(mock_ags_context, horn: pd.DataFrame, angle_unit: str = "deg"):
+        original_get_table = mock_ags_context.get_table.side_effect
+        mock_ags_context.get_table.side_effect = lambda group: (
+            horn.copy() if group == HORN else original_get_table(group)
+        )
+        get_units = mock_ags_context.get_units.side_effect
+        mock_ags_context.get_units.side_effect = lambda group: (
+            {"HORN_TOP": "m", "HORN_BASE": "m", "HORN_INCL": angle_unit, "HORN_ORNT": angle_unit}
+            if group == HORN
+            else get_units(group)
+        )
+
     def test_horn_drives_path_orientation(self, mock_ags_context):
         horn = pd.DataFrame(
             {
@@ -352,22 +363,63 @@ class TestCreateFromParsedAgs:
                 "HORN_ORNT": [45.0, 90.0, 135.0],
             }
         )
-        original_get_table = mock_ags_context.get_table.side_effect
+        self.with_horn(mock_ags_context, horn)
 
-        def get_table(group):
-            return horn.copy() if group == HORN else original_get_table(group)
-
-        mock_ags_context.get_table.side_effect = get_table
-        get_units = mock_ags_context.get_units.side_effect
-        mock_ags_context.get_units.side_effect = lambda group: (
-            {"HORN_TOP": "m", "HORN_BASE": "m", "HORN_INCL": "deg", "HORN_ORNT": "deg"}
-            if group == HORN
-            else get_units(group)
-        )
         result = create_from_parsed_ags(mock_ags_context)
 
-        assert result.path["dip"].tolist() == [85.0, 85.0, 80.0, 80.0, 75.0]
-        assert result.path["azimuth"].tolist() == [45.0, 45.0, 90.0, 90.0, 135.0]
+        # Each HORN_BASE is added as a station, so the paths run to the base of their interval.
+        assert result.path["distance"].tolist() == [5.1, 5.2, 20.0, 6.1, 6.2, 20.0, 7.1, 20.0]
+        assert result.path["dip"].tolist() == [85.0, 85.0, 85.0, 80.0, 80.0, 80.0, 75.0, 75.0]
+        assert result.path["azimuth"].tolist() == [45.0, 45.0, 45.0, 90.0, 90.0, 90.0, 135.0, 135.0]
+        assert chunk_rows(result.holes) == [(1, 0, 3), (2, 3, 3), (3, 6, 2)]
+
+    def test_horn_orients_holes_without_distance_measurements(self, mock_ags_context):
+        horn = pd.DataFrame(
+            {
+                "LOCA_ID": ["BH01", "BH02"],
+                "HORN_TOP": [0.0, 2.0],
+                "HORN_BASE": [5.0, 4.0],
+                "HORN_INCL": [np.pi / 3, np.pi / 4],
+                "HORN_ORNT": [np.pi / 2, np.pi],
+            }
+        )
+        self.with_horn(mock_ags_context, horn, angle_unit="rad")
+        original_get_table = mock_ags_context.get_table.side_effect
+        mock_ags_context.get_table.side_effect = lambda group: (
+            pd.DataFrame(columns=["LOCA_ID", "SCPG_TESN", "SCPG_TYPE"])
+            if group == SCPG
+            else pd.DataFrame(columns=["LOCA_ID", "SCPG_TESN", "SCPT_DPTH"])
+            if group == SCPT
+            else original_get_table(group)
+        )
+
+        result = create_from_parsed_ags(mock_ags_context)
+
+        assert [collection.name for collection in result.collections] == ["GEOL"]
+        np.testing.assert_allclose(
+            result.path.to_numpy(dtype=float),
+            [[5.0, 60.0, 90.0], [2.0, 90.0, 0.0], [4.0, 45.0, 180.0], [10.0, 90.0, 0.0]],
+        )
+        assert chunk_rows(result.holes) == [(1, 0, 1), (2, 1, 3)]
+
+    def test_blank_horn_values_are_ignored(self, mock_ags_context, caplog):
+        horn = pd.DataFrame(
+            {
+                "LOCA_ID": ["BH01", "BH02"],
+                "HORN_TOP": pd.Series([pd.NA, 0.0], dtype="object"),
+                "HORN_BASE": pd.Series([20.0, 20.0], dtype="object"),
+                "HORN_INCL": pd.Series([85.0, 80.0], dtype="object"),
+                "HORN_ORNT": pd.Series([45.0, 90.0], dtype="object"),
+            }
+        )
+        self.with_horn(mock_ags_context, horn)
+
+        with caplog.at_level(logging.WARNING):
+            result = create_from_parsed_ags(mock_ags_context)
+
+        assert "Ignoring 1 HORN rows" in caplog.text
+        assert result.path["distance"].tolist() == [5.1, 5.2, 6.1, 6.2, 20.0, 7.1]
+        assert result.path["dip"].tolist() == [90.0, 90.0, 80.0, 80.0, 80.0, 90.0]
 
     def test_geol_only_and_empty_distance_group(self, mock_ags_context):
         original_get_table = mock_ags_context.get_table.side_effect
@@ -424,76 +476,6 @@ class TestCreateFromParsedAgs:
 
         for group in groups:
             pd.testing.assert_frame_equal(context.get_table(group), originals[group])
-
-
-class TestCalculateDipAndAzimuth:
-    def test_matches_measurement_to_horn_interval(self):
-        horn_df = pd.DataFrame(
-            {
-                "LOCA_ID": ["BH01", "BH01"],
-                "HORN_TOP": [0.0, 10.0],
-                "HORN_BASE": [10.0, 20.0],
-                "HORN_INCL": [85.0, 80.0],
-                "HORN_ORNT": [45.0, 90.0],
-            }
-        )
-        measurements_df = pd.DataFrame({"LOCA_ID": ["BH01", "BH01", "BH01"], "SCPT_DPTH": [0.0, 15.0, 18.0]})
-
-        calculate_dip_and_azimuth(horn_df, measurements_df, "SCPT_DPTH")
-
-        assert measurements_df["dip"].tolist() == [85.0, 80.0, 80.0]
-        assert measurements_df["azimuth"].tolist() == [45.0, 90.0, 90.0]
-
-    def test_matches_each_hole_to_its_own_horn_intervals(self):
-        horn_df = pd.DataFrame(
-            {
-                "LOCA_ID": ["BH01", "BH02"],
-                "HORN_TOP": [0.0, 0.0],
-                "HORN_BASE": [20.0, 20.0],
-                "HORN_INCL": [85.0, 75.0],
-                "HORN_ORNT": [45.0, 180.0],
-            }
-        )
-        measurements_df = pd.DataFrame({"LOCA_ID": ["BH01", "BH02", "BH01"], "SCPT_DPTH": [5.0, 10.0, 15.0]})
-
-        calculate_dip_and_azimuth(horn_df, measurements_df, "SCPT_DPTH")
-
-        assert measurements_df["dip"].tolist() == [85.0, 75.0, 85.0]
-        assert measurements_df["azimuth"].tolist() == [45.0, 180.0, 45.0]
-
-    def test_defaults_when_no_matching_interval(self):
-        horn_df = pd.DataFrame(
-            {
-                "LOCA_ID": ["BH01"],
-                "HORN_TOP": [1.0],
-                "HORN_BASE": [2.0],
-                "HORN_INCL": [85.0],
-                "HORN_ORNT": [45.0],
-            }
-        )
-        measurements_df = pd.DataFrame({"LOCA_ID": ["BH01", "BH02"], "SCPT_DPTH": [0.0, 5.0]})
-
-        calculate_dip_and_azimuth(horn_df, measurements_df, "SCPT_DPTH")
-
-        assert measurements_df["dip"].tolist() == [DEFAULT_DIP, DEFAULT_DIP]
-        assert measurements_df["azimuth"].tolist() == [DEFAULT_AZIMUTH, DEFAULT_AZIMUTH]
-
-    def test_preserves_non_default_measurement_index(self):
-        horn_df = pd.DataFrame(
-            {
-                "LOCA_ID": ["BH01"],
-                "HORN_TOP": [0.0],
-                "HORN_BASE": [10.0],
-                "HORN_INCL": [85.0],
-                "HORN_ORNT": [45.0],
-            }
-        )
-        measurements_df = pd.DataFrame({"LOCA_ID": ["BH01", "BH01"], "SCPT_DPTH": [5.0, 1.0]}, index=[10, 4])
-
-        calculate_dip_and_azimuth(horn_df, measurements_df, "SCPT_DPTH")
-
-        assert measurements_df["dip"].tolist() == [85.0, 85.0]
-        assert measurements_df["azimuth"].tolist() == [45.0, 45.0]
 
 
 class TestCoordinateColumnHandling:

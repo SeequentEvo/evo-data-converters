@@ -176,8 +176,71 @@ def test_collections_keep_source_units_while_path_and_final_depths_use_the_crs_u
     assert geol.table["from"].tolist() == [0, 1.5]
     assert geol.table["to"].tolist() == pytest.approx([15, 30])
     assert dhc.path["distance"].tolist() == pytest.approx([0, 0.01, 0.02, 0, 0.01])
-    assert dhc.path["dip"].tolist() == [90, 45, 90, 90, 90]
-    assert dhc.path["azimuth"].tolist() == [0, 135, 0, 0, 0]
+    # The HORN interval from 10 mm to 2 cm orients the step of the path that ends at 0.02 m.
+    assert dhc.path["dip"].tolist() == [90, 90, 45, 90, 90]
+    assert dhc.path["azimuth"].tolist() == [0, 0, 135, 0, 0]
+
+
+def append_horn(filepath: Path, angle_unit: str, *rows: str) -> Path:
+    with filepath.open("a") as out:
+        out.write(
+            '\n"GROUP","HORN"\n"HEADING","LOCA_ID","HORN_TOP","HORN_BASE","HORN_ORNT","HORN_INCL"\n'
+            f'"UNIT","","m","m","{angle_unit}","{angle_unit}"\n"TYPE","ID","2DP","2DP","2DP","2DP"\n'
+        )
+        out.writelines(f"{row}\n" for row in rows)
+    list_units(filepath, angle_unit)
+    return filepath
+
+
+def test_horn_in_radians_orients_cpt_and_geol_only_holes(
+    evo_metadata: EvoWorkspaceMetadata, valid_ags_with_geol_path: str, tmp_path: Path
+) -> None:
+    path = tmp_path / "horn.ags"
+    path.write_text(Path(valid_ags_with_geol_path).read_text())
+    append_horn(
+        path,
+        "rad",
+        '"DATA","BH01","0.00","10.00","1.50","1.00"',
+        '"DATA","BH03","0.00","10.00","3.00","0.50"',
+    )
+
+    (dhc,) = asyncio.run(convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+
+    assert isinstance(dhc, DownholeCollectionData)
+    assert dhc.properties["hole_id"].tolist() == ["BH01", "BH02", "BH03"]
+    bh01, bh02, bh03 = (dhc.path.iloc[start : start + count] for start, count in dhc.holes[["offset", "count"]].values)
+    # BH01 is oriented to the HORN_BASE at 10 m; the collar station has no length, so it takes the step below it.
+    assert bh01["distance"].tolist() == [0, 5, 10, 15, 20]
+    assert bh01["dip"].tolist() == pytest.approx([degrees(1.0)] * 3 + [90, 90])
+    assert bh01["azimuth"].tolist() == pytest.approx([degrees(1.5)] * 3 + [0, 0])
+    assert bh02[["dip", "azimuth"]].drop_duplicates().values.tolist() == [[90, 0]]
+    # BH03 only has GEOL, so its path is the final depth, oriented by HORN.
+    assert bh03.values.tolist()[0] == pytest.approx([10, degrees(0.5), degrees(3.0)])
+    assert len(bh03) == 1
+
+
+@pytest.mark.parametrize("unit", ["", "s"])
+def test_horn_angles_without_an_angular_unit_reject_only_their_source(
+    evo_metadata: EvoWorkspaceMetadata, multiple_pushes_ags_path: str, tmp_path: Path, unit: str
+) -> None:
+    bad = tmp_path / "bad.ags"
+    bad.write_text(Path(multiple_pushes_ags_path).read_text())
+    append_horn(bad, unit, '"DATA","CPT-14","0.00","0.02","1.00","1.00"')
+    issues: list[AgsDiagnostic] = []
+    (dhc,) = asyncio.run(
+        convert_ags(
+            [str(bad), multiple_pushes_ags_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
+            diagnostics=issues,
+        )
+    )
+    assert dhc.name == "multiple_pushes"
+    (issue,) = issues
+    assert (issue.code, issue.severity, issue.group) == ("invalid_coordinates", "error", "HORN")
+    assert issue.sources == (AgsSource(0, bad.name),)
+    assert "HORN_INCL" in issue.reason and "degrees or radians" in issue.reason
+    assert (repr(unit) if unit else "no unit") in issue.reason
 
 
 def test_centimetre_collars_and_metre_readings_keep_their_units(

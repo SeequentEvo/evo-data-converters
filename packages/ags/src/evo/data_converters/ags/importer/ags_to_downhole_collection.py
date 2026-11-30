@@ -62,7 +62,8 @@ EVO_UNIT_ALIASES: dict[str, str] = {
 
 # Standard collar columns, the other columns of the collars are kept as attributes
 COLLAR_COLUMNS = ["hole_index", "hole_id", "x", "y", "z", "final_depth"]
-STATION_DTYPES = {"hole_index": "int64", "distance": "float64", "dip": "float64", "azimuth": "float64"}
+HORN_COLUMNS = ("HORN_TOP", "HORN_BASE", "HORN_INCL", "HORN_ORNT")
+HORN_DTYPES = {"hole_index": "int64", "HORN_TOP": "float64", "HORN_BASE": "float64", "dip": "float64", "azimuth": "float64"}
 CollarWarning = Callable[[AgsCode, str, str | None], None]
 
 
@@ -83,9 +84,11 @@ def create_from_parsed_ags(
     Every measurement group with data (SCPT, SCPP, GEOL) becomes a collection named after the group, with its rows
     linked to the collars by hole_index. SCPT is a distance collection, SCPP and GEOL are interval collections.
 
-    The hole paths are made of the measured depths of the first distance table (SCPT), with the dip and azimuth of
-    the HORN table when present, otherwise the holes are vertical. A hole without measured depths, such as one that
-    only has GEOL data, gets a single vertical station at its final depth, or no station when that is unknown.
+    The hole paths are made of the measured depths of the first distance table (SCPT). A hole without measured depths,
+    such as one that only has GEOL data, gets a station at its final depth, or no station when that is unknown. The
+    HORN table orients the holes: the top and base of each interval are added as stations, and the interval gives its
+    HORN_INCL as the dip and its HORN_ORNT as the azimuth of the path between them, see build_path. The holes are
+    vertical outside of the HORN intervals.
 
     :param ags_context: The context containing the AGS file as dataframes.
     :param tags: Optional dict of tags to add to the DownholeCollection.
@@ -149,11 +152,11 @@ def create_from_parsed_ags(
         # Only the first distance table is used when building the hole path geometry
         if stations is None and "distance" in depth_columns:
             depth = depth_columns["distance"]
-            horn = depths_in_unit(source[HORN], ("HORN_TOP", "HORN_BASE"), geometry_units[HORN], collection_unit)
-            stations = path_stations(measurements, depth, horn)
+            stations = path_stations(measurements, depth)
             stations["distance"] = scale_lengths(stations["distance"], depth, group_units, distance_unit)
 
-    path, holes = build_path(collars_df, stations)
+    horn = prepare_horn(source[HORN], geometry_units[HORN], collars_df, distance_unit)
+    path, holes = build_path(collars_df, stations, horn)
 
     properties = collars_df[["hole_index", "hole_id", "x", "y", "z"]].copy()
     properties["hole_id"] = properties["hole_id"].astype(str)
@@ -360,59 +363,143 @@ def hole_chunks(hole_index: pd.Series, holes: pd.Series | None = None) -> pd.Dat
     )
 
 
-def path_stations(measurements: pd.DataFrame, depth_column: str, horn_df: pd.DataFrame) -> pd.DataFrame:
-    """Build the path stations of the holes from the measured depths of a distance table.
-
-    Dip and azimuth come from the HORN table when it has data, otherwise the holes are vertical.
+def path_stations(measurements: pd.DataFrame, depth_column: str) -> pd.DataFrame:
+    """Return the measured depths of a distance table as the stations of the hole paths.
 
     :param measurements: The measurements of a distance group, from prepare_measurements.
     :param depth_column: The depth column of the measurements.
-    :param horn_df: The HORN table, empty when the AGS file has none.
-    :return: The hole_index, distance, dip and azimuth of each station, ordered by hole and distance.
+    :return: The hole_index and distance of each measured depth, in the order of the measurements.
     """
-    stations = (
-        measurements[["hole_index", "LOCA_ID", depth_column]].dropna(subset=[depth_column]).reset_index(drop=True)
-    )
+    stations = measurements[["hole_index", depth_column]].dropna(subset=[depth_column])
+    return stations.rename(columns={depth_column: "distance"}).reset_index(drop=True)
 
+
+def prepare_horn(
+    horn_df: pd.DataFrame, units: dict[str, str], collars_df: pd.DataFrame, distance_unit: str
+) -> pd.DataFrame:
+    """Link the HORN intervals to their collars, with their depths in the distance unit and their angles in degrees.
+
+    Rows without a numeric HORN_TOP above their HORN_BASE, HORN_INCL and HORN_ORNT are dropped with a warning, and
+    rows without a matching collar are dropped.
+
+    :param horn_df: The HORN table, empty when the AGS file has none.
+    :param units: The geometry units of the HORN table, from AgsContext.geometry_units.
+    :param collars_df: The collars, with their LOCA_ID and hole_index.
+    :param distance_unit: The distance unit of the hole paths.
+    :return: The hole_index, HORN_TOP, HORN_BASE, dip and azimuth of each interval, ordered by hole and HORN_TOP.
+    """
+    empty = pd.DataFrame({column: pd.Series(dtype=dtype) for column, dtype in HORN_DTYPES.items()})
     if horn_df.empty:
-        stations["dip"] = DEFAULT_DIP
-        stations["azimuth"] = DEFAULT_AZIMUTH
-    else:
-        calculate_dip_and_azimuth(horn_df, stations, depth_column)
-        stations["dip"] = stations["dip"].fillna(DEFAULT_DIP)
-        stations["azimuth"] = stations["azimuth"].fillna(DEFAULT_AZIMUTH)
+        return empty
+    missing_columns = [column for column in ("LOCA_ID", *HORN_COLUMNS) if column not in horn_df.columns]
+    if missing_columns:
+        logger.warning(f"Ignoring AGS group HORN, it has no {', '.join(missing_columns)} column")
+        return empty
 
-    return stations.rename(columns={depth_column: "distance"})[list(STATION_DTYPES)]
+    scaled = depths_in_unit(horn_df, ("HORN_TOP", "HORN_BASE"), units, distance_unit)
+    values = {column: pd.to_numeric(scaled[column], errors="coerce").astype("float64") for column in HORN_COLUMNS}
+    for column in ("HORN_INCL", "HORN_ORNT"):
+        if units.get(column) == "rad":
+            values[column] = values[column] * (180.0 / np.pi)
+    horn = pd.DataFrame({"LOCA_ID": horn_df["LOCA_ID"], **values})
+
+    valid = np.isfinite(horn[list(HORN_COLUMNS)].to_numpy()).all(axis=1) & (horn["HORN_TOP"] < horn["HORN_BASE"])
+    if not valid.all():
+        logger.warning(
+            f"Ignoring {(~valid).sum()} HORN rows that do not have a numeric HORN_TOP above HORN_BASE, "
+            "HORN_INCL and HORN_ORNT"
+        )
+        horn = horn[valid]
+
+    lookup = collars_df[["LOCA_ID", "hole_index"]].dropna(subset=["LOCA_ID"]).drop_duplicates(subset=["LOCA_ID"])
+    linked = horn.merge(lookup, on="LOCA_ID", how="inner")
+    if len(linked) < len(horn):
+        logger.debug(f"Ignoring {len(horn) - len(linked)} HORN rows with unmatched LOCA_ID")
+
+    linked = linked.rename(columns={"HORN_INCL": "dip", "HORN_ORNT": "azimuth"})
+    return linked.sort_values(["hole_index", "HORN_TOP"]).reset_index(drop=True)[list(HORN_DTYPES)].astype(HORN_DTYPES)
 
 
-def build_path(collars_df: pd.DataFrame, stations: pd.DataFrame | None) -> tuple[pd.DataFrame, pd.DataFrame]:
+def build_path(
+    collars_df: pd.DataFrame, stations: pd.DataFrame | None, horn: pd.DataFrame | None = None
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build the path of the Downhole Collection and the chunks locating the stations of every hole in it.
 
-    A hole without stations gets a single vertical station at its final depth, or no station when that is unknown.
+    A hole without stations gets a single station at its final depth, or no station when that is unknown. The top and
+    base of the HORN intervals are added as stations, unless they are at or above the collar, so that each interval
+    orients the part of the path between them, see orient_stations. The stations are ordered by depth in each hole.
 
     :param collars_df: The collars, with their hole_index and final_depth.
-    :param stations: The stations of the holes with measured depths, from path_stations. None when there are none.
+    :param stations: The hole_index and distance of the measured depths, from path_stations. None when there are none.
+    :param horn: The HORN intervals, from prepare_horn. None or empty when the holes are vertical.
     :return: The path, with distance, dip and azimuth columns, and the chunks of all the holes.
     """
+    distance_dtypes = {"hole_index": "int64", "distance": "float64"}
     if stations is None:
-        stations = pd.DataFrame({column: pd.Series(dtype=dtype) for column, dtype in STATION_DTYPES.items()})
+        stations = pd.DataFrame({column: pd.Series(dtype=dtype) for column, dtype in distance_dtypes.items()})
+    stations = stations[list(distance_dtypes)].astype(distance_dtypes)
 
     final_depth = collars_df["final_depth"]
     needs_station = (
         ~collars_df["hole_index"].isin(stations["hole_index"]) & np.isfinite(final_depth) & (final_depth > 0)
     )
-    vertical_stations = pd.DataFrame(
-        {
-            "hole_index": collars_df.loc[needs_station, "hole_index"],
-            "distance": final_depth[needs_station],
-            "dip": DEFAULT_DIP,
-            "azimuth": DEFAULT_AZIMUTH,
-        }
-    )
+    final_stations = pd.DataFrame(
+        {"hole_index": collars_df.loc[needs_station, "hole_index"], "distance": final_depth[needs_station]}
+    ).astype(distance_dtypes)
+    stations = pd.concat([stations, final_stations], ignore_index=True)
 
-    path = pd.concat([stations, vertical_stations], ignore_index=True).astype(STATION_DTYPES)
-    path = path.sort_values("hole_index", kind="stable").reset_index(drop=True)
+    if horn is not None and not horn.empty:
+        boundaries = pd.DataFrame(
+            {
+                "hole_index": np.concatenate([horn["hole_index"], horn["hole_index"]]),
+                "distance": np.concatenate([horn["HORN_TOP"], horn["HORN_BASE"]]),
+            }
+        ).astype(distance_dtypes)
+        boundaries = boundaries[boundaries["distance"] > 0].drop_duplicates()
+        known = boundaries.merge(stations.drop_duplicates(), how="left", indicator=True)["_merge"]
+        stations = pd.concat([stations, boundaries[known.to_numpy() == "left_only"]], ignore_index=True)
+
+    stations = stations.sort_values(["hole_index", "distance"], kind="stable").reset_index(drop=True)
+    path = orient_stations(stations, horn)
     return path[["distance", "dip", "azimuth"]], hole_chunks(path["hole_index"], collars_df["hole_index"])
+
+
+def orient_stations(stations: pd.DataFrame, horn: pd.DataFrame | None) -> pd.DataFrame:
+    """Add the dip and azimuth of each station, the orientation of the step of the path that ends at the station.
+
+    A station takes the dip and azimuth of the HORN interval of its hole with HORN_TOP < distance <= HORN_BASE, the
+    one with the deepest top when the intervals overlap. A station outside of all the intervals is vertical. A station
+    that adds no length to the path, at the collar or at the depth of the previous station, takes the orientation of
+    the next station of its hole, or of the previous one when there is no next station.
+
+    :param stations: The hole_index and distance of the stations, ordered by depth in each hole.
+    :param horn: The HORN intervals, from prepare_horn. None or empty when the holes are vertical.
+    :return: The stations with float dip and azimuth columns, with a default index.
+    """
+    oriented = stations.reset_index(drop=True).astype({"hole_index": "int64", "distance": "float64"})
+    previous = oriented.groupby("hole_index")["distance"].shift(1).fillna(0.0)
+    no_length = (oriented["distance"] == previous).to_numpy()
+    matched = np.zeros(len(oriented), dtype=bool)
+    dip = np.full(len(oriented), DEFAULT_DIP)
+    azimuth = np.full(len(oriented), DEFAULT_AZIMUTH)
+
+    if horn is not None and not horn.empty:
+        candidates = oriented[["hole_index", "distance"]].reset_index().merge(horn, on="hole_index")
+        distance = candidates["distance"]
+        inside = candidates[(candidates["HORN_TOP"] < distance) & (distance <= candidates["HORN_BASE"])]
+        deepest = inside.sort_values(["index", "HORN_TOP"]).drop_duplicates(subset=["index"], keep="last")
+        rows = deepest["index"].to_numpy()
+        matched[rows] = True
+        dip[rows] = deepest["dip"].to_numpy()
+        azimuth[rows] = deepest["azimuth"].to_numpy()
+        if outside := int((~matched & ~no_length).sum()):
+            logger.info(f"{outside} path stations outside HORN intervals, assuming vertical")
+
+    for column, values, default in (("dip", dip, DEFAULT_DIP), ("azimuth", azimuth, DEFAULT_AZIMUTH)):
+        values[no_length] = np.nan
+        filled = pd.Series(values, index=oriented.index).groupby(oriented["hole_index"]).bfill()
+        oriented[column] = filled.groupby(oriented["hole_index"]).ffill().fillna(default).astype("float64")
+    return oriented
 
 
 def attribute_frame(df: pd.DataFrame, source: str) -> pd.DataFrame:
@@ -837,69 +924,3 @@ def coordinate_axis_unit(crs_definition: int | str | None) -> str | None:
         code="invalid_coordinates",
         reason="The declared CRS cannot be used to select the AGS coordinate columns.",
     )
-
-
-def calculate_dip_and_azimuth(
-    horn_df: pd.DataFrame,
-    measurements_df: pd.DataFrame,
-    depth_column: str,
-) -> None:
-    """Add dip and azimuth columns from HORN table (vectorized).
-
-    Matches each measurement to a HORN interval where HORN_TOP <= depth < HORN_BASE.
-    Measurements outside all intervals for their LOCA_ID get vertical defaults (90°/0°).
-    The columns are added to measurements_df, which must have LOCA_ID and the depth column.
-    """
-    n_rows = len(measurements_df)
-
-    # Initialize results with defaults
-    dip_result = np.full(n_rows, DEFAULT_DIP, dtype="float64")
-    azimuth_result = np.full(n_rows, DEFAULT_AZIMUTH, dtype="float64")
-
-    # Create working copy with original index tracking
-    work_df = measurements_df[["LOCA_ID", depth_column]].copy()
-    work_df[depth_column] = pd.to_numeric(work_df[depth_column], errors="coerce").astype("float64")
-    work_df["_orig_idx"] = np.arange(n_rows)
-
-    # merge_asof needs keys of the same type on both sides
-    horn_df = horn_df.assign(
-        HORN_TOP=pd.to_numeric(horn_df["HORN_TOP"], errors="coerce").astype("float64"),
-        HORN_BASE=pd.to_numeric(horn_df["HORN_BASE"], errors="coerce").astype("float64"),
-    )
-
-    # Pre-sort HORN intervals by LOCA_ID
-    horn_by_loca = {loca_id: group.sort_values("HORN_TOP") for loca_id, group in horn_df.groupby("LOCA_ID")}
-
-    unmatched_count = 0
-
-    for loca_id, m_group in work_df.groupby("LOCA_ID"):
-        horn_group = horn_by_loca.get(loca_id)
-
-        if horn_group is None:
-            unmatched_count += len(m_group)
-            continue
-
-        m_sorted = m_group.sort_values(depth_column)
-
-        merged = pd.merge_asof(
-            m_sorted[[depth_column, "_orig_idx"]],
-            horn_group[["HORN_TOP", "HORN_BASE", "HORN_INCL", "HORN_ORNT"]],
-            left_on=depth_column,
-            right_on="HORN_TOP",
-            direction="backward",
-        )
-
-        # Match is valid only if depth falls within the interval
-        in_interval = (merged["HORN_BASE"].notna()) & (merged[depth_column] < merged["HORN_BASE"])
-
-        orig_idx = merged["_orig_idx"].values
-        dip_result[orig_idx] = np.where(in_interval, merged["HORN_INCL"], DEFAULT_DIP)
-        azimuth_result[orig_idx] = np.where(in_interval, merged["HORN_ORNT"], DEFAULT_AZIMUTH)
-
-        unmatched_count += (~in_interval).sum()
-
-    if unmatched_count > 0:
-        logger.info(f"{unmatched_count} depth measurements outside HORN intervals, assuming vertical")
-
-    measurements_df["dip"] = pd.Series(dip_result, index=measurements_df.index, dtype="float64")
-    measurements_df["azimuth"] = pd.Series(azimuth_result, index=measurements_df.index, dtype="float64")
