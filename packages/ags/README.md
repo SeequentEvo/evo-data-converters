@@ -107,7 +107,11 @@ for issue in issues:
 
 ## Things to know
 
-- Only the first CPT push at each location is imported.
+- Only the first CPT push for each `LOCA_ID`, in `SCPG` row order, is imported. Additional pushes and their
+  associated CPT measurements are excluded. Supporting multiple pushes is out of scope for the initial importer
+  because their representation in Evo, such as separate collections or separate holes at the same coordinates,
+  has not yet been decided. A warning is logged for each affected location, identifying the imported and skipped
+  pushes; these warnings are not currently included in the structured `diagnostics` list.
 - Combined files must use compatible coordinate systems and matching units for shared columns.
   Use `merge_files=False` to import incompatible files separately.
 - Source values and units are preserved wherever possible. Hole geometry is converted only where needed for
