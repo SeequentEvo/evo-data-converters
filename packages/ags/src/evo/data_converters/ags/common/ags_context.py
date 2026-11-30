@@ -11,11 +11,13 @@
 
 import math
 import re
+from dataclasses import dataclass, field
 from functools import cache, cached_property
 from io import StringIO
 from pathlib import Path
-from typing import Any, Literal, NoReturn, TypedDict
+from typing import Literal, TypedDict
 
+import numpy as np
 import pandas as pd
 from evo_schemas.elements.unit_length import UnitLength_V1_0_1_UnitCategories
 from pyproj import CRS
@@ -41,14 +43,48 @@ UNIT = "UNIT"
 HORN = "HORN"
 
 CoordinateFamily = Literal["national", "local", "geographic"]
-CoordinateReference = tuple[CoordinateFamily, int | str | None]
 
 CRS_COLUMNS: tuple[str, ...] = ("LOCA_GREF", "LOCA_LLZ")
+# The coordinate pairs (x, y) and the CRS reference column of each family, in order of preference when tied
 COORDINATE_REFERENCE_CANDIDATES: tuple[tuple[CoordinateFamily, str, str, str], ...] = (
     ("geographic", "LOCA_LON", "LOCA_LAT", "LOCA_LLZ"),
     ("national", "LOCA_NATE", "LOCA_NATN", "LOCA_GREF"),
     ("local", "LOCA_LOCX", "LOCA_LOCY", "LOCA_LREF"),
 )
+
+
+@dataclass(frozen=True)
+class CoordinateResolution:
+    """The coordinate pair and CRS that position the imported holes of an AGS file.
+
+    :param family: The LOCA coordinate family used by all the holes, or None when no hole has a complete pair.
+    :param crs: The EPSG code, "unspecified" for a local grid, or None when no CRS is declared.
+    :param ignored: Why the other coordinate pairs present for every hole could not be used, to report them.
+    """
+
+    family: CoordinateFamily | None = None
+    crs: int | str | None = None
+    ignored: tuple[str, ...] = field(default=(), compare=False)
+
+
+@dataclass(frozen=True)
+class _FamilyCandidate:
+    """How well one coordinate family can position the imported holes."""
+
+    family: CoordinateFamily
+    x_column: str
+    y_column: str
+    covered: frozenset[str]
+    crs: int | str | None = None
+    problem: "AgsFileInvalidException | None" = None
+
+    @property
+    def tier(self) -> int:
+        """Rank of the CRS: an EPSG code first, then a local grid, then no CRS."""
+        if isinstance(self.crs, int):
+            return 0
+        return 1 if self.crs is not None else 2
+
 
 # CRS names used in AGS files that pyproj does not recognise, keyed in upper case without spaces, "_" or "-"
 CRS_NAME_ALIASES: dict[str, int | str] = {
@@ -161,8 +197,12 @@ def _populated(series: pd.Series) -> pd.Series:
     return populated
 
 
-def _is_populated(value: Any) -> bool:
-    return not pd.isna(value) and bool(str(value).strip())
+def _finite(table: pd.DataFrame, column: str) -> pd.Series:
+    """Return which values of a column are finite numbers, False for all the rows when the column is missing."""
+    if column not in table:
+        return pd.Series(False, index=table.index)
+    values = pd.to_numeric(table[column], errors="coerce").astype(float)
+    return pd.Series(np.isfinite(values.to_numpy()), index=table.index)
 
 
 def _describe_unit(unit: str | None) -> str:
@@ -374,9 +414,6 @@ class AgsContext:
     # LOCA columns that can position holes, used only when they have a usable unit
     GEOMETRY_COLUMNS: tuple[str, ...] = (*LINEAR_COLUMNS[LOCA], *COORDINATE_COLUMNS_BY_FAMILY["geographic"])
 
-    # Used only when the file does not identify a coordinate reference system.
-    UNSPECIFIED_COORDINATE_FAMILY_PRIORITY: tuple[CoordinateFamily, ...] = ("national", "local", "geographic")
-
     def __init__(self) -> None:
         self._tables = dict()
         self._headings = dict()
@@ -413,7 +450,7 @@ class AgsContext:
         :param filepath: path or buffer to the AGS file
         :raises FileNotFoundError: file not found at path
         :raises AgsFileInvalidException: in-memory AGS file is invalid, error while parsing, missing required groups,
-            or LOCA rows declaring different coordinate reference systems
+            or the imported holes cannot share one coordinate pair and coordinate reference system
         """
         try:
             self.check_ags_file(filepath)
@@ -430,8 +467,8 @@ class AgsContext:
             reason = " ".join(errors)
             raise AgsFileInvalidException(f"AGS file is invalid: {reason}", reason=reason)
 
-        # Ensure the LOCA rows share a single coordinate reference system
-        _ = self.coordinate_reference_system
+        # Skip the file early when its imported holes cannot share one coordinate pair and CRS
+        self.resolve_coordinates()
 
     def check_ags_file(self, filepath: Path | str | StringIO) -> None:
         """Checks an AGS file to validate conformity to AGS spec.
@@ -573,7 +610,7 @@ class AgsContext:
         """Return the source units of the geometry columns, keeping the original units on the source attributes.
 
         LOCA columns without a usable unit are left out; they are only rejected when a hole needs them to be
-        positioned, see coordinate_references_by_location. The depth columns of the other groups are checked here.
+        positioned, see resolve_coordinates. The depth columns of the other groups are checked here.
         """
         if group != LOCA:
             return cls.linear_units(group, table, units)
@@ -648,20 +685,6 @@ class AgsContext:
                 units[str(col)] = unit.strip()
         return units
 
-    def validate_ags(self) -> list[str]:
-        """Validate the in-memory AGS groups and coordinate reference systems, returning error messages.
-
-        An empty list will be returned if no errors were found.
-
-        :returns: list of error messages, or an empty list.
-        """
-        errors = self._validate_groups()
-        try:
-            _ = self.coordinate_reference_system
-        except AgsFileInvalidException as e:
-            errors.append(str(e))
-        return errors
-
     def _validate_groups(self) -> list[str]:
         errors: list[str] = []
 
@@ -722,157 +745,191 @@ class AgsContext:
             ) from e
         return str(proj_id)
 
-    @property
-    def coordinate_reference_system(self) -> int | str | None:
-        """Gets the coordinate reference system shared by the LOCA rows of the in-memory AGS file.
+    def resolve_coordinates(self) -> CoordinateResolution:
+        """Choose the coordinate pair and CRS that position all the imported holes of the file.
 
-        Each CRS is resolved against its coordinate pair: LOCA_LLZ for longitude/latitude,
-        LOCA_GREF for national grid coordinates, and LOCA_LREF for local coordinates.
-        Rows without a CRS adopt the CRS declared by the other rows when their coordinates
-        use the same family.
+        Only the first LOCA row of each location with SCPG or GEOL data is considered, as the other rows are not
+        imported. A coordinate family, LOCA_LON/LOCA_LAT with LOCA_LLZ, LOCA_NATE/LOCA_NATN with LOCA_GREF or
+        LOCA_LOCX/LOCA_LOCY with LOCA_LREF, can be used when:
 
-        :returns: epsg code as integer or "unspecified" if a CRS can be determined, None otherwise.
-        :raises AgsFileInvalidException: if LOCA rows declare different CRSs or a CRS does not match its pair.
+        - every hole with a complete, finite coordinate pair has a complete, finite pair of this family,
+        - the explicit references agree, by resolved CRS or by name if unresolved; only blank references adopt
+          the shared CRS, which must match the pair,
+        - the pair, and the elevation used with it, have a usable unit.
+
+        Among the families that can be used, one with an EPSG CRS is preferred, then one with a local grid, then one
+        without a CRS. Ties are broken in the order of COORDINATE_REFERENCE_CANDIDATES.
+
+        Nothing is logged or cached, as the tables can change after parsing.
+
+        :returns: The family and CRS shared by the holes, both None when no imported hole has a complete pair.
+        :raises AgsFileInvalidException: when no coordinate family can position all the imported holes.
         """
-        crs_by_location = {
-            loca_id: coordinate_reference[1]
-            for loca_id, coordinate_reference in self.coordinate_references_by_location().items()
-        }
-        return self._shared_crs(crs_by_location)
+        locations = self._imported_locations()
+        candidates = [
+            self._evaluate_family(locations, family, x_column, y_column, reference_column)
+            for family, x_column, y_column, reference_column in COORDINATE_REFERENCE_CANDIDATES
+        ]
+        locatable = frozenset(loca_id for candidate in candidates for loca_id in candidate.covered)
+        if not locatable:
+            return CoordinateResolution()
 
-    def coordinate_references_by_location(self) -> dict[str, CoordinateReference]:
-        """Select each location's coordinate pair together with the reference for that pair.
+        complete = [candidate for candidate in candidates if candidate.covered == locatable]
+        usable = [candidate for candidate in complete if candidate.problem is None]
+        if usable:
+            # min keeps the first of the candidates sharing the lowest tier
+            chosen = min(usable, key=lambda candidate: candidate.tier)
+            ignored = tuple(
+                f"{candidate.x_column}/{candidate.y_column}: {candidate.problem}"
+                for candidate in complete
+                if candidate.problem is not None
+            )
+            return CoordinateResolution(chosen.family, chosen.crs, ignored)
+        raise self._unresolvable_coordinates(candidates, locatable)
 
-        Complete pairs with a resolved reference are preferred in AGS order: geographic,
-        national, then local. If no complete pair has a resolved reference, the first complete pair
-        is retained without assigning it another family's CRS. Pairs without a usable unit are not used;
-        a location is rejected only when it cannot be positioned without them.
-        """
+    def _imported_locations(self) -> pd.DataFrame:
+        """Return the first LOCA row of each location with SCPG or GEOL data, the locations that can be imported."""
         loca = self.get_table(LOCA)
         if "LOCA_ID" not in loca:
-            return {}
-        usable_units = self.geometry_units(LOCA, loca, self.get_units(LOCA))
+            return pd.DataFrame(columns=["LOCA_ID"])
+        imported: set[str] = set()
+        for group in (SCPG, GEOL):
+            table = self.get_table(group)
+            if "LOCA_ID" in table:
+                imported.update(table["LOCA_ID"].astype(str))
+        loca_ids = loca["LOCA_ID"].astype(str)
+        return loca[loca_ids.isin(imported) & ~loca_ids.duplicated()]
 
-        coordinate_references: dict[str, CoordinateReference] = {}
-        unresolved_candidates: dict[str, CoordinateReference] = {}
-        rows: dict[str, pd.Series] = {}
-        warned_crs_values: set[tuple[str, str]] = set()
-        for _, row in loca.iterrows():
-            loca_id = str(row["LOCA_ID"])
-            rows[loca_id] = row
-            fallback: CoordinateReference | None = None
-            blocked_column: str | None = None
-            for family, x_column, y_column, reference_column in COORDINATE_REFERENCE_CANDIDATES:
-                if not self._has_complete_coordinate_pair(row, x_column, y_column):
-                    continue
+    def _evaluate_family(
+        self, locations: pd.DataFrame, family: CoordinateFamily, x_column: str, y_column: str, reference_column: str
+    ) -> _FamilyCandidate:
+        """Find the locations a coordinate family positions, their shared CRS, and why the family cannot be used."""
+        rows = locations[_finite(locations, x_column) & _finite(locations, y_column)]
+        loca_ids = rows["LOCA_ID"].astype(str).tolist()
+        covered = frozenset(loca_ids)
+        if not loca_ids:
+            return _FamilyCandidate(family, x_column, y_column, covered)
 
-                gref = _normalize_crs_value(row.get("LOCA_GREF"))
-                if family == "national" and gref == "LOCAL":
-                    continue
+        units = self.get_units(LOCA)
+        for column in (x_column, y_column):
+            if self.usable_geometry_unit(column, units.get(column)) is None:
+                problem = self._unusable_geometry_unit(column, loca_ids[0])
+                return _FamilyCandidate(family, x_column, y_column, covered, problem=problem)
 
-                unusable = [column for column in (x_column, y_column) if column not in usable_units]
-                if unusable:
-                    blocked_column = blocked_column or unusable[0]
-                    continue
+        references = [
+            _normalize_crs_value(rows[reference_column].iloc[i]) if reference_column in rows else None
+            for i in range(len(rows))
+        ]
+        crs_by_location = [resolve_crs_name(reference) if reference is not None else None for reference in references]
+        # Unresolved declarations still identify a grid; unlike blanks, they cannot borrow another grid's CRS.
+        declared = {
+            crs if crs is not None else reference
+            for reference, crs in zip(references, crs_by_location, strict=True)
+            if reference is not None
+        }
+        if len(declared) > 1:
+            reference_locations: dict[str, list[str]] = {}
+            for loca_id, reference in zip(loca_ids, references, strict=True):
+                if reference is not None:
+                    reference_locations.setdefault(reference, []).append(loca_id)
+            declarations = "; ".join(
+                f"{reference!r} for LOCA_IDs {ids}" for reference, ids in reference_locations.items()
+            )
+            problem = AgsFileInvalidException(
+                f"LOCA rows declare different coordinate reference systems in {reference_column}: {declarations}. "
+                "A downhole collection supports a single coordinate reference system.",
+                code="invalid_coordinates",
+                reason=f"LOCA rows declare different coordinate reference systems in {reference_column} "
+                f"for LOCA_IDs {loca_ids}. Use one coordinate reference system for this pair.",
+                group=LOCA,
+            )
+            return _FamilyCandidate(family, x_column, y_column, covered, problem=problem)
 
-                reference = _normalize_crs_value(row.get(reference_column))
-                if family == "local" and reference is None and gref == "LOCAL":
-                    crs: int | str | None = "unspecified"
-                elif family == "local" and reference is not None:
-                    crs = resolve_crs_name(reference) or "unspecified"
-                else:
-                    crs = resolve_crs_name(reference) if reference is not None else None
+        crs = next((crs for crs in crs_by_location if crs is not None), None)
+        if crs is not None:
+            index = crs_by_location.index(crs)
+            mismatch = self._crs_family_mismatch(loca_ids[index], family, reference_column, references[index], crs)
+            if mismatch is not None:
+                return _FamilyCandidate(family, x_column, y_column, covered, crs, mismatch)
+        elif family == "local" and declared:
+            crs = "unspecified"
 
-                candidate: CoordinateReference = (family, crs)
-                if fallback is None:
-                    fallback = candidate
-                if crs is None:
-                    warning_key = (reference_column, reference) if reference is not None else None
-                    if (
-                        warning_key is not None
-                        and reference_column in CRS_COLUMNS
-                        and warning_key not in warned_crs_values
-                    ):
-                        logger.warning(f"Could not determine CRS from {reference_column}: {reference}")
-                        warned_crs_values.add(warning_key)
-                    continue
+        elevation_column = self.ELEVATION_COLUMN_BY_FAMILY[family]
+        if (
+            elevation_column in rows
+            and self.usable_geometry_unit(elevation_column, units.get(elevation_column)) is None
+        ):
+            elevated = rows.loc[_populated(rows[elevation_column]), "LOCA_ID"]
+            if not elevated.empty:
+                problem = self._unusable_geometry_unit(elevation_column, str(elevated.iloc[0]))
+                return _FamilyCandidate(family, x_column, y_column, covered, crs, problem)
+        return _FamilyCandidate(family, x_column, y_column, covered, crs)
 
-                self._validate_crs_coordinate_family(loca_id, family, reference_column, reference, crs)
-                coordinate_references[loca_id] = candidate
-                break
-            else:
-                if fallback is not None:
-                    unresolved_candidates[loca_id] = fallback
-                elif blocked_column is not None:
-                    self._raise_unusable_geometry_unit(blocked_column, loca_id)
-
-        # An unreferenced row can share another row's CRS only when it has that same coordinate family.
-        declared_references = [reference for reference in coordinate_references.values() if reference[1] is not None]
-        self._shared_crs(
-            {loca_id: reference[1] for loca_id, reference in coordinate_references.items() if reference[1] is not None}
-        )
-        declared_families = {family for family, _ in declared_references}
-        shared_family = next(iter(declared_families)) if len(declared_families) == 1 else None
-
-        for loca_id, fallback in unresolved_candidates.items():
-            if shared_family is not None:
-                x_column, y_column = next(
-                    (x, y) for family, x, y, _ in COORDINATE_REFERENCE_CANDIDATES if family == shared_family
-                )
-                if self._has_complete_coordinate_pair(rows[loca_id], x_column, y_column):
-                    coordinate_references[loca_id] = (shared_family, None)
-                else:
-                    coordinate_references[loca_id] = fallback
-            else:
-                coordinate_references[loca_id] = fallback
-
-        for loca_id, (family, _) in coordinate_references.items():
-            elevation_column = self.ELEVATION_COLUMN_BY_FAMILY[family]
-            if elevation_column not in usable_units and _is_populated(rows[loca_id].get(elevation_column)):
-                self._raise_unusable_geometry_unit(elevation_column, loca_id)
-
-        return coordinate_references
-
-    def _raise_unusable_geometry_unit(self, column: str, loca_id: str) -> NoReturn:
+    def _unusable_geometry_unit(self, column: str, loca_id: str) -> AgsFileInvalidException:
         problem = _unit_problem(self.get_units(LOCA).get(column))
-        raise AgsFileInvalidException(
+        return AgsFileInvalidException(
             f"{column} has {problem}, so LOCA_ID '{loca_id}' cannot be positioned. "
             f"{self._unusable_unit_hint(LOCA, column)}",
             code="invalid_coordinates",
             group=LOCA,
         )
 
-    @staticmethod
-    def _has_complete_coordinate_pair(row: pd.Series, x_column: str, y_column: str) -> bool:
-        return _is_populated(row.get(x_column)) and _is_populated(row.get(y_column))
-
-    @staticmethod
-    def _validate_crs_coordinate_family(
+    @classmethod
+    def _crs_family_mismatch(
+        cls,
         loca_id: str,
         family: CoordinateFamily,
         reference_column: str,
         reference: str | None,
         crs: int | str,
-    ) -> None:
+    ) -> AgsFileInvalidException | None:
+        """Return the error when a CRS does not match its coordinate pair, such as a projected CRS in LOCA_LLZ."""
         if crs == "unspecified":
-            return
-
+            return None
         parsed_crs = CRS.from_user_input(crs)
-        is_compatible = parsed_crs.is_geographic if family == "geographic" else parsed_crs.is_projected
-        if not is_compatible:
-            expected = "geographic" if family == "geographic" else "projected"
-            actual = "geographic" if parsed_crs.is_geographic else "projected or geocentric"
-            x_column, y_column = next(
-                (x, y) for candidate_family, x, y, _ in COORDINATE_REFERENCE_CANDIDATES if candidate_family == family
-            )
-            value = reference or str(crs)
-            raise AgsFileInvalidException(
-                f"{reference_column} value '{value}' for LOCA_ID '{loca_id}' identifies a {actual} CRS, "
-                f"but {x_column}/{y_column} are {expected} coordinates.",
-                code="invalid_coordinates",
-                reason=f"Use a CRS matching the coordinate pair declared by {reference_column}.",
-                group=LOCA,
-            )
+        if parsed_crs.is_geographic if family == "geographic" else parsed_crs.is_projected:
+            return None
+        expected = "geographic" if family == "geographic" else "projected"
+        actual = "geographic" if parsed_crs.is_geographic else "projected or geocentric"
+        x_column, y_column = cls.COORDINATE_COLUMNS_BY_FAMILY[family]
+        return AgsFileInvalidException(
+            f"{reference_column} value '{reference or crs}' for LOCA_ID '{loca_id}' identifies a {actual} CRS, "
+            f"but {x_column}/{y_column} are {expected} coordinates.",
+            code="invalid_coordinates",
+            reason=f"The declared CRS does not match {x_column}/{y_column} for LOCA_ID '{loca_id}'. "
+            f"Use a {expected} CRS in {reference_column}.",
+            group=LOCA,
+        )
+
+    @staticmethod
+    def _unresolvable_coordinates(
+        candidates: list[_FamilyCandidate], locatable: frozenset[str]
+    ) -> AgsFileInvalidException:
+        """Explain why no coordinate family can position all the imported holes."""
+        details = []
+        remedies = []
+        for candidate in candidates:
+            pair = f"{candidate.x_column}/{candidate.y_column}"
+            if missing := sorted(locatable - candidate.covered):
+                missing_pair = f"{pair} is missing for LOCA_IDs {missing}."
+                details.append(missing_pair)
+                remedies.append(missing_pair)
+            if candidate.problem is not None:
+                details.append(f"{pair}: {candidate.problem}")
+                remedies.append(f"{pair}: {candidate.problem.reason}")
+        summary = "No coordinate pair can position all the imported holes."
+        return AgsFileInvalidException(
+            " ".join([summary, *details]),
+            code="invalid_coordinates",
+            reason=" ".join(
+                [
+                    summary,
+                    *remedies,
+                    "Use one coordinate pair, with one CRS and usable units, for every imported hole with coordinates.",
+                ]
+            ),
+            group=LOCA,
+        )
 
     def get_table(self, group: str) -> pd.DataFrame:
         """Gets a table by group name.
@@ -922,78 +979,27 @@ class AgsContext:
         """
         self._units[group] = units
 
-    def crs_from_loca_gref(self) -> dict[str, int | str | None]:
-        """
-        Try to determine the CRS declared in LOCA_GREF for each LOCA_ID.
-
-        :returns: Mapping of LOCA_ID to None if we can't determine a CRS, "unspecified" if the
-            CRS is locally defined, or an integer if we found an EPSG CRS.
-        """
-        return self._crs_by_location("LOCA_GREF")
-
-    def crs_from_loca_llz(self) -> dict[str, int | None]:
-        """
-        Try to determine the CRS declared in LOCA_LLZ for each LOCA_ID.
-
-        :returns: Mapping of LOCA_ID to None if we can't determine a CRS, or the EPSG code if found.
-        """
-        return {
-            loca_id: crs if isinstance(crs, int) else None for loca_id, crs in self._crs_by_location("LOCA_LLZ").items()
-        }
-
     def unresolved_crs(self) -> list[tuple[str, str]]:
         """Gets the CRS names declared in LOCA_GREF or LOCA_LLZ that cannot be resolved to an EPSG code.
 
+        Only the LOCA rows of the imported holes are checked, as in resolve_coordinates.
+
         :returns: The distinct (column, value) pairs in order of appearance, with the values normalized to upper case.
         """
-        loca = self.get_table(LOCA)
+        locations = self._imported_locations()
         return [
             (column, value)
             for column in CRS_COLUMNS
-            if column in loca
-            for value in dict.fromkeys(map(_normalize_crs_value, loca[column]))
+            if column in locations
+            for value in dict.fromkeys(map(_normalize_crs_value, locations[column]))
             if value is not None and resolve_crs_name(value) is None
         ]
-
-    def _crs_by_location(self, column: str) -> dict[str, int | str | None]:
-        loca = self.get_table(LOCA)
-        if "LOCA_ID" not in loca:
-            return {}
-        values = loca[column] if column in loca else pd.Series(pd.NA, index=loca.index)
-        normalized = [_normalize_crs_value(value) for value in values]
-        crs_by_value = {value: resolve_crs_name(value) for value in dict.fromkeys(normalized) if value is not None}
-        for value, crs in crs_by_value.items():
-            if crs is None:
-                logger.warning(f"Could not determine CRS from {column}: {value}")
-        return {
-            str(loca_id): crs_by_value[value] if value is not None else None
-            for loca_id, value in zip(loca["LOCA_ID"], normalized)
-        }
-
-    @staticmethod
-    def _shared_crs(crs_by_location: dict[str, int | str | None]) -> int | str | None:
-        declared = {crs for crs in crs_by_location.values() if crs is not None}
-        if len(declared) > 1:
-            raise AgsFileInvalidException(
-                f"LOCA rows declare different coordinate reference systems: {sorted(map(str, declared))}. "
-                "A downhole collection supports a single coordinate reference system.",
-                code="invalid_coordinates",
-                reason="Use one coordinate reference system for all LOCA rows.",
-            )
-        if not declared:
-            return None
-
-        crs = declared.pop()
-        undeclared = [loca_id for loca_id, value in crs_by_location.items() if value is None]
-        if undeclared:
-            logger.warning(f"No CRS declared for LOCA_IDs: {undeclared}, assuming {crs}")
-        return crs
 
     def validate_merge(self, other: "AgsContext", raise_on_error: bool = True) -> list[str]:
         """Validate whether another AgsContext can be merged into this one.
 
-        Checks PROJ_ID, CRS and column unit compatibility, returning a list of incompatibility
-        issues found.
+        Checks PROJ_ID and column unit compatibility, then whether the merged imported holes can share one
+        coordinate pair and CRS, returning a list of incompatibility issues found.
 
         :param other: The AgsContext to validate for merging
         :param raise_on_error: If True, raises AgsIncompatibleMergeError on first incompatibility found
@@ -1007,18 +1013,6 @@ class AgsContext:
             msg = (
                 f"Incompatible PROJ_ID: first has '{self.proj_id}', second has '{other.proj_id}'. "
                 f"Rows from first context will be kept for duplicate LOCA_IDs and (LOCA_ID, SCPG_TESN) pairs."
-            )
-            if raise_on_error:
-                raise AgsIncompatibleMergeError(f"Cannot merge AgsContext instances: {msg}")
-            issues.append(msg)
-
-        # Check CRS compatibility
-        self_crs = self.coordinate_reference_system
-        other_crs = other.coordinate_reference_system
-        if self_crs is not None and other_crs is not None and self_crs != other_crs:
-            msg = (
-                f"Incompatible CRS: first has '{self_crs}', second has '{other_crs}'. "
-                f"This may result in incorrect spatial positioning of merged data."
             )
             if raise_on_error:
                 raise AgsIncompatibleMergeError(f"Cannot merge AgsContext instances: {msg}")
@@ -1050,7 +1044,62 @@ class AgsContext:
                     merged_as = f"as if they are in '{self_unit}'" if self_unit and other_unit else "without a unit"
                     issues.append(f"{msg} Values will be merged {merged_as}.")
 
+        # Check the merged holes can still be positioned with one coordinate pair and CRS
+        if problem := self._incompatible_coordinates(other):
+            if raise_on_error:
+                raise AgsIncompatibleMergeError(
+                    f"Cannot merge AgsContext instances: {problem}",
+                    group=LOCA,
+                    reason=f"{problem} Import the files separately or use a compatible coordinate pair and CRS.",
+                )
+            issues.append(problem)
+
         return issues
+
+    def _incompatible_coordinates(self, other: "AgsContext") -> str | None:
+        """Describe why the imported holes of both contexts cannot share one coordinate pair and CRS, if they cannot."""
+        try:
+            self._merged_locations(other).resolve_coordinates()
+        except AgsFileInvalidException as e:
+            crs = []
+            for context in (self, other):
+                try:
+                    crs.append(context.resolve_coordinates().crs)
+                except AgsFileInvalidException:
+                    crs.append(None)
+            if None not in crs and crs[0] != crs[1]:
+                return f"Incompatible CRS: first has '{crs[0]}', second has '{crs[1]}'. {e.reason}"
+            return f"Incompatible coordinates: {e.reason}"
+        return None
+
+    def _merged_locations(self, other: "AgsContext") -> "AgsContext":
+        """Return a context with the LOCA rows, units and imported LOCA_IDs the merged contexts would have."""
+        merged = AgsContext()
+        loca = pd.concat([self.get_table(LOCA), other.get_table(LOCA)], ignore_index=True)
+        if "LOCA_ID" in loca:
+            loca = loca.drop_duplicates(subset=["LOCA_ID"], keep="first", ignore_index=True)
+        merged.set_table(LOCA, loca)
+        merged.set_units(LOCA, self._merged_units(other, LOCA))
+        for group in (SCPG, GEOL):
+            loca_ids = [
+                table["LOCA_ID"] for table in (self.get_table(group), other.get_table(group)) if "LOCA_ID" in table
+            ]
+            merged.set_table(
+                group, pd.DataFrame({"LOCA_ID": pd.concat(loca_ids, ignore_index=True) if loca_ids else []})
+            )
+        return merged
+
+    def _merged_units(self, other: "AgsContext", group: str) -> dict[str, str]:
+        """Combine the units of a group per column, keeping the unit from self.
+
+        A populated LOCA geometry column without a unit in either context stays without a unit, so it is not used to
+        position holes.
+        """
+        units = {**other.get_units(group), **self.get_units(group)}
+        if group == LOCA:
+            unitless_geometry = self._unitless_geometry_columns() | other._unitless_geometry_columns()
+            units = {column: unit for column, unit in units.items() if column not in unitless_geometry}
+        return units
 
     def populated_columns(self, group: str, columns: tuple[str, ...]) -> set[str]:
         """Return which of the columns have at least one value in the group."""
@@ -1083,7 +1132,11 @@ class AgsContext:
         """
         # Check compatibility and handle based on validate_compatibility flag
         issues = self.validate_merge(other, raise_on_error=validate_compatibility)
-        unitless_geometry = self._unitless_geometry_columns() | other._unitless_geometry_columns()
+        merged_units = {
+            group: self._merged_units(other, group)
+            for group in self.MERGED_GROUPS
+            if group in self.units or group in other.units
+        }
 
         # Log any issues as warnings when validation is disabled
         for issue in issues:
@@ -1103,12 +1156,8 @@ class AgsContext:
             self._merge_measurement_table(group, other)
 
         # Units: a column may only have a unit declared in one of the contexts
-        for group in self.MERGED_GROUPS:
-            if group in self.units or group in other.units:
-                units = {**other.get_units(group), **self.get_units(group)}
-                if group == LOCA:
-                    units = {column: unit for column, unit in units.items() if column not in unitless_geometry}
-                self.set_units(group, units)
+        for group, units in merged_units.items():
+            self.set_units(group, units)
 
     def _merge_loca(self, other: "AgsContext") -> None:
         """Merge LOCA tables from another AgsContext into this one.

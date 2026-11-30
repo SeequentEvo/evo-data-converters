@@ -21,7 +21,6 @@ from evo.data_converters.ags.diagnostics import AgsDiagnostic
 from evo.data_converters.ags.importer.ags_to_downhole_collection import (
     DEFAULT_AZIMUTH,
     DEFAULT_DIP,
-    assign_unspecified_coordinates,
     calculate_dip_and_azimuth,
     create_from_parsed_ags,
 )
@@ -577,19 +576,23 @@ class TestCoordinateColumnHandling:
         assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]]
         assert issues == []
 
-    def test_unresolved_crs_is_reported_and_left_unspecified(self, coordinate_context: AgsContext) -> None:
+    def test_unresolved_crs_is_reported_and_left_unspecified(
+        self, coordinate_context: AgsContext, caplog: pytest.LogCaptureFixture
+    ) -> None:
         loca = coordinate_context.get_table(LOCA).drop(columns=["LOCA_LOCX", "LOCA_LOCY", "LOCA_LON", "LOCA_LAT"])
         loca["LOCA_GREF"] = "MGA94"
         coordinate_context.set_table(LOCA, loca)
+        self._add_hole(coordinate_context, "SECOND")
         issues: list[AgsDiagnostic] = []
 
         result = create_from_parsed_ags(coordinate_context, diagnostics=issues)
 
         assert result.coordinate_reference_system is None
-        assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]]
+        assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]] * 2
         assert [(issue.code, issue.severity, issue.group) for issue in issues] == [("unresolved_crs", "warning", LOCA)]
         assert issues[0].sources == coordinate_context.sources
         assert "LOCA_GREF value 'MGA94' is not a recognised coordinate reference system" in issues[0].reason
+        assert caplog.text.count("Could not determine CRS from LOCA_GREF: MGA94") == 1
 
     def test_unresolved_llz_is_reported_when_gref_resolves(self, coordinate_context: AgsContext) -> None:
         loca = coordinate_context.get_table(LOCA)
@@ -668,14 +671,63 @@ class TestCoordinateColumnHandling:
         )
 
     def test_holes_with_different_crs_raise(self, coordinate_context: AgsContext) -> None:
-        loca = self._add_hole(coordinate_context, "GEOGRAPHIC")
-        loca.loc[loca["LOCA_ID"] == "GEOGRAPHIC", "LOCA_GREF"] = ""
-        loca.loc[loca["LOCA_ID"] == "GEOGRAPHIC", "LOCA_LLZ"] = "WGS84"
+        loca = self._add_hole(coordinate_context, "IRISH")
+        loca.loc[loca["LOCA_ID"] == "IRISH", "LOCA_GREF"] = "ITM"
+        loca[["LOCA_LON", "LOCA_LAT", "LOCA_LOCX", "LOCA_LOCY"]] = pd.NA
 
         with pytest.raises(AgsFileInvalidException, match="different coordinate reference systems"):
             create_from_parsed_ags(coordinate_context)
 
-    def test_hole_without_crs_uses_crs_of_other_holes(self, coordinate_context: AgsContext) -> None:
+    def test_pair_with_a_problem_falls_back_to_another_complete_pair(
+        self, coordinate_context: AgsContext, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        loca = self._add_hole(coordinate_context, "IRISH")
+        loca.loc[loca["LOCA_ID"] == "IRISH", "LOCA_GREF"] = "ITM"
+        loca["LOCA_LLZ"] = "WGS84"
+
+        result = create_from_parsed_ags(coordinate_context)
+
+        assert result.coordinate_reference_system == EpsgCode(4326)
+        assert result.properties[["x", "y"]].values.tolist() == [[174.8, -41.3]] * 2
+        assert "Not using coordinate pair LOCA_NATE/LOCA_NATN: LOCA rows declare different coordinate" in caplog.text
+
+    def test_pair_is_chosen_for_the_whole_file(self, coordinate_context: AgsContext) -> None:
+        loca = self._add_hole(coordinate_context, "NATIONAL")
+        national = loca["LOCA_ID"] == "NATIONAL"
+        loca["LOCA_LLZ"] = "WGS84"
+        loca.loc[national, "LOCA_LLZ"] = ""
+        loca.loc[national, ["LOCA_LON", "LOCA_LAT"]] = pd.NA
+        loca[["LOCA_LOCX", "LOCA_LOCY"]] = pd.NA
+
+        result = create_from_parsed_ags(coordinate_context)
+
+        assert result.coordinate_reference_system == EpsgCode(27700)
+        assert result.properties[["hole_id", "x", "y"]].values.tolist() == [
+            ["EXAMPLE-1-CPT1", 575784.0, 5807006.0],
+            ["NATIONAL", 575784.0, 5807006.0],
+        ]
+
+    def test_holes_positioned_by_different_pairs_raise(self, coordinate_context: AgsContext) -> None:
+        loca = self._add_hole(coordinate_context, "GEOGRAPHIC")
+        geographic = loca["LOCA_ID"] == "GEOGRAPHIC"
+        loca["LOCA_LLZ"] = "WGS84"
+        loca.loc[geographic, ["LOCA_NATE", "LOCA_NATN"]] = pd.NA
+        loca.loc[~geographic, ["LOCA_LON", "LOCA_LAT"]] = pd.NA
+        loca[["LOCA_LOCX", "LOCA_LOCY"]] = pd.NA
+
+        with pytest.raises(AgsFileInvalidException) as error:
+            create_from_parsed_ags(coordinate_context)
+
+        assert str(error.value) == (
+            "No coordinate pair can position all the imported holes. "
+            "LOCA_LON/LOCA_LAT is missing for LOCA_IDs ['EXAMPLE-1-CPT1']. "
+            "LOCA_NATE/LOCA_NATN is missing for LOCA_IDs ['GEOGRAPHIC']. "
+            "LOCA_LOCX/LOCA_LOCY is missing for LOCA_IDs ['EXAMPLE-1-CPT1', 'GEOGRAPHIC']."
+        )
+
+    def test_hole_without_crs_uses_crs_of_other_holes(
+        self, coordinate_context: AgsContext, caplog: pytest.LogCaptureFixture
+    ) -> None:
         loca = self._add_hole(coordinate_context, "UNDECLARED")
         loca.loc[loca["LOCA_ID"] == "UNDECLARED", "LOCA_GREF"] = ""
 
@@ -687,6 +739,7 @@ class TestCoordinateColumnHandling:
         (issue,) = issues
         assert (issue.code, issue.hole_id, issue.group) == ("missing_crs", "UNDECLARED", LOCA)
         assert "27700" in issue.reason
+        assert "No CRS declared for LOCA_IDs: ['UNDECLARED'], assuming 27700" in caplog.text
 
     def test_declared_local_grid_warns_only_for_defaulted_local_elevation(self, coordinate_context: AgsContext) -> None:
         loca = coordinate_context.get_table(LOCA)
@@ -714,13 +767,14 @@ class TestCoordinateColumnHandling:
         assert result.properties[["x", "y"]].values.tolist() == [[0.0, 0.0]]
 
     @pytest.mark.parametrize("invalid_coordinate", ["invalid", "inf"])
-    def test_invalid_coordinates_do_not_fall_back_to_other_family(
+    def test_invalid_coordinates_are_not_a_complete_pair(
         self, coordinate_context: AgsContext, invalid_coordinate: str
     ) -> None:
         loca = coordinate_context.get_table(LOCA)
         loca["LOCA_GREF"] = ""
         loca["LOCA_LLZ"] = "WGS84"
         loca["LOCA_LON"] = invalid_coordinate
+        loca[["LOCA_NATE", "LOCA_NATN", "LOCA_LOCX", "LOCA_LOCY"]] = pd.NA
 
         with pytest.raises(AgsFileInvalidException, match="No holes have a complete finite coordinate pair"):
             create_from_parsed_ags(coordinate_context)
@@ -729,35 +783,58 @@ class TestCoordinateColumnHandling:
         loca = coordinate_context.get_table(LOCA)
         loca["LOCA_GREF"] = ""
         loca["LOCA_LLZ"] = "EPSG:2193"
+        loca[["LOCA_NATE", "LOCA_NATN", "LOCA_LOCX", "LOCA_LOCY"]] = pd.NA
 
         with pytest.raises(AgsFileInvalidException, match="LOCA_LON/LOCA_LAT are geographic coordinates"):
             create_from_parsed_ags(coordinate_context)
 
     def test_unsupported_crs_type_raises(self, coordinate_context: AgsContext) -> None:
-        coordinate_context.get_table(LOCA)["LOCA_GREF"] = "EPSG:4978"
+        loca = coordinate_context.get_table(LOCA)
+        loca["LOCA_GREF"] = "EPSG:4978"
+        loca[["LOCA_LON", "LOCA_LAT", "LOCA_LOCX", "LOCA_LOCY"]] = pd.NA
 
         with pytest.raises(AgsFileInvalidException, match="projected or geocentric CRS"):
             create_from_parsed_ags(coordinate_context)
 
-    @pytest.mark.parametrize("crs_name", ["", "LOCAL"])
-    def test_unspecified_crs_warns_and_uses_declared_local_family(
-        self, coordinate_context: AgsContext, crs_name: str, caplog: pytest.LogCaptureFixture
+    def test_undeclared_crs_warns_that_coordinates_cannot_be_verified(
+        self, coordinate_context: AgsContext, caplog: pytest.LogCaptureFixture
     ) -> None:
-        loca = coordinate_context.get_table(LOCA)
-        loca["LOCA_GREF"] = crs_name
-        if crs_name == "":
-            loca = loca.drop(columns=["LOCA_LOCX", "LOCA_LOCY", "LOCA_LON", "LOCA_LAT"])
-            coordinate_context.set_table(LOCA, loca)
+        loca = coordinate_context.get_table(LOCA).drop(columns=["LOCA_LOCX", "LOCA_LOCY", "LOCA_LON", "LOCA_LAT"])
+        loca["LOCA_GREF"] = ""
+        coordinate_context.set_table(LOCA, loca)
 
         result = create_from_parsed_ags(coordinate_context)
 
         assert result.coordinate_reference_system is None
-        if crs_name == "LOCAL":
-            assert result.properties[["x", "y", "z"]].values.tolist() == [[100.0, 200.0, 0.0]]
-            assert "using local grid coordinates" in caplog.text
-        else:
-            assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]]
-            assert "coordinate columns cannot be verified" in caplog.text
+        assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]]
+        assert "coordinate columns cannot be verified" in caplog.text
+
+    @pytest.mark.parametrize(
+        ("reference_column", "crs_name", "expected"),
+        [
+            ("LOCA_GREF", "LOCAL", [[575784.0, 5807006.0, 0.0]]),
+            ("LOCA_LLZ", "LOCAL", [[174.8, -41.3, 0.0]]),
+            ("LOCA_LREF", "SITE GRID", [[100.0, 200.0, 0.0]]),
+        ],
+    )
+    def test_local_reference_uses_its_own_pair_without_a_crs(
+        self,
+        coordinate_context: AgsContext,
+        caplog: pytest.LogCaptureFixture,
+        reference_column: str,
+        crs_name: str,
+        expected: list,
+    ) -> None:
+        loca = coordinate_context.get_table(LOCA)
+        loca["LOCA_GREF"] = ""
+        loca["LOCA_LLZ"] = ""
+        loca[reference_column] = crs_name
+
+        result = create_from_parsed_ags(coordinate_context)
+
+        assert result.coordinate_reference_system is None
+        assert result.properties[["x", "y", "z"]].values.tolist() == expected
+        assert "using local grid coordinates" in caplog.text
 
     def test_undeclared_crs_uses_geographic_family_when_only_lon_lat_present(
         self, coordinate_context: AgsContext, caplog: pytest.LogCaptureFixture
@@ -774,63 +851,42 @@ class TestCoordinateColumnHandling:
         assert result.properties[["x", "y", "z"]].values.tolist() == [[174.8, -41.3, 12.5]]
         assert "coordinate columns cannot be verified" in caplog.text
 
-    def test_heterogeneous_coordinate_families_are_resolved_per_hole_but_not_combined(
-        self, test_coordinate_columns_ags_path: str
-    ) -> None:
+    def test_heterogeneous_coordinate_families_are_rejected(self, test_coordinate_columns_ags_path: str) -> None:
         context = AgsContext()
-        context.parse_ags(test_coordinate_columns_ags_path)
-        loca = context.get_table(LOCA)
-        families = assign_unspecified_coordinates(loca)
 
-        assert loca.loc[:3, ["LOCA_ID", "x", "y"]].values.tolist() == [
-            ["BH01", 100.0, 200.0],
-            ["BH02", 300.0, 400.0],
-            ["BH03", -0.1278, 51.5074],
-            ["BH04", 500.0, 600.0],
-        ]
-        assert loca.loc[4, ["x", "y"]].isna().all()
-        assert families.fillna("missing").tolist() == ["national", "local", "geographic", "national", "missing"]
+        with pytest.raises(AgsFileInvalidException) as error:
+            context.parse_ags(test_coordinate_columns_ags_path)
 
-        with pytest.raises(AgsFileInvalidException, match="different coordinate types"):
-            create_from_parsed_ags(context)
-
-    def test_unspecified_coordinates_fall_back_to_next_complete_pair(
-        self, test_coordinate_columns_ags_path: str
-    ) -> None:
-        context = AgsContext()
-        context.parse_ags(test_coordinate_columns_ags_path)
-        loca = context.get_table(LOCA)
-        loca.loc[loca["LOCA_ID"] == "BH02", "LOCA_NATE"] = 999.0
-        loca.loc[loca["LOCA_ID"] == "BH02", "LOCA_NATN"] = pd.NA
-        context.set_table(LOCA, loca)
-
-        families = assign_unspecified_coordinates(loca)
-
-        assert loca.loc[loca["LOCA_ID"] == "BH02", ["x", "y"]].values.tolist() == [[300.0, 400.0]]
-        assert families.loc[loca["LOCA_ID"] == "BH02"].tolist() == ["local"]
+        message = str(error.value)
+        assert message.startswith("No coordinate pair can position all the imported holes.")
+        assert "LOCA_LON/LOCA_LAT is missing for LOCA_IDs ['BH01', 'BH02', 'BH04']." in message
+        assert "LOCA_NATE/LOCA_NATN is missing for LOCA_IDs ['BH02', 'BH03']." in message
+        assert "LOCA_LOCX/LOCA_LOCY is missing for LOCA_IDs ['BH01', 'BH03']." in message
 
     @pytest.mark.parametrize(
-        ("crs_name", "ground_level", "local_z", "expected"),
+        ("reference", "ground_level", "local_z", "expected"),
         [
-            ("OSGB", 12.5, 99.0, 12.5),
-            ("OSGB", -4.78, 99.0, -4.78),
-            ("OSGB", 0.0, 99.0, 0.0),
-            ("OSGB", "16.48", 99.0, 16.48),
-            ("OSGB", None, -3.25, 0.0),
-            ("OSGB", "", 10.0, 0.0),
-            ("LOCAL", 12.5, -3.25, -3.25),
+            (("LOCA_GREF", "OSGB"), 12.5, 99.0, 12.5),
+            (("LOCA_GREF", "OSGB"), -4.78, 99.0, -4.78),
+            (("LOCA_GREF", "OSGB"), 0.0, 99.0, 0.0),
+            (("LOCA_GREF", "OSGB"), "16.48", 99.0, 16.48),
+            (("LOCA_GREF", "OSGB"), None, -3.25, 0.0),
+            (("LOCA_GREF", "OSGB"), "", 10.0, 0.0),
+            (("LOCA_GREF", "LOCAL"), 12.5, -3.25, 12.5),
+            (("LOCA_LREF", "SITE GRID"), 12.5, -3.25, -3.25),
         ],
     )
     def test_elevation_uses_selected_coordinate_family(
         self,
         coordinate_context: AgsContext,
-        crs_name: str,
+        reference: tuple[str, str],
         ground_level: float | str | None,
         local_z: float,
         expected: float,
     ) -> None:
         loca = coordinate_context.get_table(LOCA)
-        loca["LOCA_GREF"] = crs_name
+        loca["LOCA_GREF"] = ""
+        loca[reference[0]] = reference[1]
         loca["LOCA_GL"] = ground_level
         loca["LOCA_LOCZ"] = local_z
 
@@ -839,15 +895,20 @@ class TestCoordinateColumnHandling:
         assert result.properties["z"].tolist() == [expected]
 
     @pytest.mark.parametrize(
-        ("source_column", "crs_name", "expected"),
-        [("LOCA_GL", "OSGB", -4.78), ("LOCA_LOCZ", "LOCAL", -4.78), ("LOCA_LOCZ", "OSGB", 0.0)],
+        ("source_column", "reference", "expected"),
+        [
+            ("LOCA_GL", ("LOCA_GREF", "OSGB"), -4.78),
+            ("LOCA_LOCZ", ("LOCA_LREF", "SITE GRID"), -4.78),
+            ("LOCA_LOCZ", ("LOCA_GREF", "OSGB"), 0.0),
+        ],
     )
     def test_elevation_with_one_source_column(
-        self, coordinate_context: AgsContext, source_column: str, crs_name: str, expected: float
+        self, coordinate_context: AgsContext, source_column: str, reference: tuple[str, str], expected: float
     ) -> None:
         loca = coordinate_context.get_table(LOCA).drop(columns=["LOCA_GL", "LOCA_LOCZ"], errors="ignore")
         loca[source_column] = -4.78
-        loca["LOCA_GREF"] = crs_name
+        loca["LOCA_GREF"] = ""
+        loca[reference[0]] = reference[1]
         coordinate_context.set_table(LOCA, loca)
 
         result = create_from_parsed_ags(coordinate_context)

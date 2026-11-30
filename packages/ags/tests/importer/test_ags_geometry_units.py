@@ -84,12 +84,38 @@ def set_loca_reference(filepath: Path, column: str, value: str) -> None:
         csv.writer(dst, quoting=csv.QUOTE_ALL).writerows(rows)
 
 
-def test_local_xyz_uses_each_columns_unit_without_mutating_the_source(test_coordinate_columns_ags_path: str) -> None:
+def blank_loca_columns(source: str, destination: Path, *columns: str) -> Path:
+    """Copy a fixture, clearing the values of the specified LOCA columns in every DATA row."""
+    with Path(source).open(newline="") as src:
+        rows = list(csv.reader(src))
+
+    group = ""
+    loca_headings: list[str] = []
+    for row in rows:
+        if not row:
+            continue
+        if row[0] == "GROUP":
+            group = row[1]
+        elif group == "LOCA" and row[0] == "HEADING":
+            loca_headings = row
+        elif group == "LOCA" and row[0] == "DATA":
+            for column in columns:
+                row[loca_headings.index(column)] = ""
+
+    with destination.open("w", newline="") as dst:
+        csv.writer(dst, quoting=csv.QUOTE_ALL).writerows(rows)
+    return destination
+
+
+def test_local_xyz_uses_each_columns_unit_without_mutating_the_source(
+    test_coordinate_columns_ags_path: str, tmp_path: Path
+) -> None:
+    path = blank_loca_columns(
+        test_coordinate_columns_ags_path, tmp_path / "local.ags", "LOCA_NATE", "LOCA_NATN", "LOCA_LON", "LOCA_LAT"
+    )
     ctx = AgsContext()
-    ctx.parse_ags(test_coordinate_columns_ags_path)
-    loca = ctx.get_table("LOCA")
-    loca["LOCA_LREF"] = "SITE"
-    loca[["LOCA_NATE", "LOCA_NATN", "LOCA_LON", "LOCA_LAT"]] = None
+    ctx.parse_ags(path)
+    ctx.get_table("LOCA")["LOCA_LREF"] = "SITE"
     ctx.set_units("LOCA", {**ctx.get_units("LOCA"), "LOCA_LOCX": "ft", "LOCA_LOCY": "cm", "LOCA_LOCZ": "mm"})
 
     dhc = create_from_parsed_ags(ctx)
@@ -328,7 +354,8 @@ def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
     assert dhc.collections[0].unit == "cm"
     assert dhc.path["distance"].max() == pytest.approx(dhc.properties["final"].iloc[0])
 
-    path.write_text(text)
+    # Without national coordinates to fall back to, an unusable latitude unit rejects the file
+    path.write_text(text.replace('"575784.00","5807006.00"', '"",""'))
     set_loca_reference(path, "LOCA_LLZ", "WGS84")
     conflict = with_units(str(path), tmp_path / "conflict.ags", LOCA_LAT="cm")
     with pytest.raises(AgsParsingError) as error:
@@ -393,7 +420,9 @@ def test_decimal_angles_without_an_angular_unit_reject_only_holes_that_need_them
         "LOCA",
         (AgsSource(0, unpositioned.name),),
     )
-    assert issue.reason.startswith(f"LOCA_LON has {problem}, so LOCA_ID 'EXAMPLE-1-CPT1' cannot be positioned.")
+    assert f"LOCA_LON has {problem}, so LOCA_ID 'EXAMPLE-1-CPT1' cannot be positioned." in issue.reason
+    assert "LOCA_NATE/LOCA_NATN is missing" in issue.reason
+    assert "LOCA_LOCX/LOCA_LOCY is missing" in issue.reason
 
 
 @pytest.mark.parametrize(("gref", "crs"), [("EPSG:32631", 32631), ("", None)])
@@ -426,11 +455,13 @@ def test_unit_less_angles_are_kept_as_data_when_projected_coordinates_position_h
 
 
 def test_unusable_elevation_rejects_only_when_the_selected_coordinates_use_it(
-    test_coordinate_columns_ags_path: str,
+    test_coordinate_columns_ags_path: str, tmp_path: Path
 ) -> None:
+    path = blank_loca_columns(
+        test_coordinate_columns_ags_path, tmp_path / "national.ags", "LOCA_LOCX", "LOCA_LOCY", "LOCA_LON", "LOCA_LAT"
+    )
     ctx = AgsContext()
-    ctx.parse_ags(test_coordinate_columns_ags_path)
-    ctx.get_table("LOCA")[["LOCA_LOCX", "LOCA_LOCY", "LOCA_LON", "LOCA_LAT"]] = None
+    ctx.parse_ags(path)
     units = ctx.get_units("LOCA")
     ctx.set_units("LOCA", {column: unit for column, unit in units.items() if column != "LOCA_LOCZ"})
 
@@ -449,7 +480,7 @@ def test_unusable_elevation_rejects_only_when_the_selected_coordinates_use_it(
     with pytest.raises(AgsFileInvalidException) as error:
         create_from_parsed_ags(ctx)
     assert (error.value.code, error.value.group) == ("invalid_coordinates", "LOCA")
-    assert str(error.value).startswith("LOCA_GL has no unit, so LOCA_ID 'BH01' cannot be positioned.")
+    assert "LOCA_GL has no unit, so LOCA_ID 'BH01' cannot be positioned." in error.value.reason
 
 
 @pytest.mark.parametrize("populated", [True, False])

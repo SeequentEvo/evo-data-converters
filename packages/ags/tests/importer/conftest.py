@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 
 from evo.data_converters.ags.common import AgsContext
-from evo.data_converters.ags.common.ags_context import GEOL, LOCA, SCPG, SCPP, SCPT
+from evo.data_converters.ags.common.ags_context import GEOL, LOCA, SCPG, SCPP, SCPT, CoordinateResolution
 from evo.data_converters.common import EvoWorkspaceMetadata
 
 
@@ -160,12 +160,8 @@ def mock_ags_context():
     """Create a mock AgsContext with sample data."""
     context = Mock(spec=AgsContext)
     context.filename = "test_file.ags"
-    context.coordinate_reference_system = "EPSG:27700"
-    context.coordinate_references_by_location.return_value = {
-        "BH01": ("national", 27700),
-        "BH02": ("national", 27700),
-        "BH03": ("national", 27700),
-    }
+    context.resolve_coordinates.return_value = CoordinateResolution("national", 27700)
+    context.unresolved_crs.return_value = []
 
     # LOCA table
     loca_df = pd.DataFrame(

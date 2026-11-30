@@ -18,7 +18,6 @@ dependencies = [
     "scipy",
     "pyproj>=3.7.1",
     "pandas>=2.3.3",
-    "typing_extensions; python_version < '3.12'",
 ]
 
 [project.urls]

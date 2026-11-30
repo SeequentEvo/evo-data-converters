@@ -116,8 +116,12 @@ for issue in issues:
   Use `merge_files=False` to import incompatible files separately.
 - Source values and units are preserved wherever possible. Hole geometry is converted only where needed for
   consistent positioning.
-- Grid coordinates and latitude/longitude are supported. Coordinates should match their declared reference.
-  No reprojection or vertical datum conversion is performed.
+- Each file is positioned with one coordinate pair and reference system: `LOCA_LON`/`LOCA_LAT` (`LOCA_LLZ`),
+  `LOCA_NATE`/`LOCA_NATN` (`LOCA_GREF`) or `LOCA_LOCX`/`LOCA_LOCY` (`LOCA_LREF`). The pair must cover every
+  imported hole that has coordinates. A recognised EPSG reference is preferred over a named local grid, then no
+  reference. Only blank references can inherit a resolved CRS; conflicting declarations make that pair unusable.
+  If no pair works, the file is skipped with diagnostics explaining each pair's problem.
+  Local grids are imported without an Evo CRS. No reprojection or vertical datum conversion is performed.
 - List all declared units in the `UNIT` group (AGS Rule 15). Depths need recognised length units; metres are not
   assumed. Files that fail these checks are skipped with `diagnostics`, while other valid files can still import.
 - Use recognised length units for grid coordinates, and degrees or radians for longitude/latitude.

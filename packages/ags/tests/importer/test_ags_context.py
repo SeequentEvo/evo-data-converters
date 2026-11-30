@@ -24,6 +24,8 @@ from evo.data_converters.ags.common.ags_context import (
     PROJ,
     SCPG,
     SCPT,
+    CoordinateFamily,
+    CoordinateResolution,
     ags4_errors_to_diagnostics,
     dms_to_degrees,
     parse_dms,
@@ -388,75 +390,6 @@ def test_datetime_formats(test_datetime_formats_ags_path):
     assert row["SCPG_TIME"].minute == 30
 
 
-def test_crs_from_loca_gref_osgb(valid_ags_path):
-    """Test LOCA_GREF returns correct EPSG code for OSGB"""
-    context = AgsContext()
-    context.parse_ags(valid_ags_path)
-
-    # Modify LOCA table to add LOCA_GREF column with OSGB value
-    loca_table = context.get_table(LOCA)
-    loca_table["LOCA_GREF"] = "OSGB"
-
-    assert context.crs_from_loca_gref() == {"EXAMPLE-1-CPT1": 27700}
-
-
-def test_crs_from_loca_gref_local(valid_ags_path):
-    """Test LOCA_GREF returns 'unspecified' for LOCAL"""
-    context = AgsContext()
-    context.parse_ags(valid_ags_path)
-
-    loca_table = context.get_table(LOCA)
-    loca_table["LOCA_GREF"] = "LOCAL"
-
-    assert context.crs_from_loca_gref() == {"EXAMPLE-1-CPT1": "unspecified"}
-
-
-def test_crs_from_loca_gref_unknown(valid_ags_path, caplog):
-    """Test LOCA_GREF returns None and logs warning for unknown value"""
-    context = AgsContext()
-    context.parse_ags(valid_ags_path)
-
-    loca_table = context.get_table(LOCA)
-    loca_table["LOCA_GREF"] = "UNKNOWN_CRS"
-
-    assert context.crs_from_loca_gref() == {"EXAMPLE-1-CPT1": None}
-    assert "Could not determine CRS from LOCA_GREF: UNKNOWN_CRS" in caplog.text
-
-
-def test_crs_from_loca_llz_epsg_code(valid_ags_path):
-    """Test LOCA_LLZ returns correct EPSG code for EPSG:4326"""
-    context = AgsContext()
-    context.parse_ags(valid_ags_path)
-
-    loca_table = context.get_table(LOCA)
-    loca_table["LOCA_LLZ"] = "EPSG:4326"
-
-    assert context.crs_from_loca_llz() == {"EXAMPLE-1-CPT1": 4326}
-
-
-def test_crs_from_loca_llz_wgs84(valid_ags_path):
-    """Test LOCA_LLZ returns correct EPSG code for WGS84"""
-    context = AgsContext()
-    context.parse_ags(valid_ags_path)
-
-    loca_table = context.get_table(LOCA)
-    loca_table["LOCA_LLZ"] = "WGS84"
-
-    assert context.crs_from_loca_llz() == {"EXAMPLE-1-CPT1": 4326}
-
-
-def test_crs_from_loca_llz_invalid(valid_ags_path, caplog):
-    """Test LOCA_LLZ returns None and logs warning for invalid CRS"""
-    context = AgsContext()
-    context.parse_ags(valid_ags_path)
-
-    loca_table = context.get_table(LOCA)
-    loca_table["LOCA_LLZ"] = "INVALID_CRS"
-
-    assert context.crs_from_loca_llz() == {"EXAMPLE-1-CPT1": None}
-    assert "Could not determine CRS from LOCA_LLZ: INVALID_CRS" in caplog.text
-
-
 @pytest.mark.parametrize(
     ("crs_name", "expected"),
     [
@@ -495,14 +428,37 @@ def test_resolve_crs_name_rejects_unknown_names_and_zones(crs_name: str) -> None
     assert resolve_crs_name(crs_name) is None
 
 
-def test_crs_from_loca_llz_grid_name(valid_ags_path: str) -> None:
-    """Test LOCA_LLZ accepts the same grid names as LOCA_GREF"""
+PAIR_VALUES: dict[CoordinateFamily, dict[str, float]] = {
+    "geographic": {"LOCA_LON": 174.8, "LOCA_LAT": -41.3},
+    "national": {"LOCA_NATE": 100.0, "LOCA_NATN": 200.0},
+    "local": {"LOCA_LOCX": 1.0, "LOCA_LOCY": 2.0},
+}
+PAIR_UNITS = {
+    "LOCA_LON": "deg",
+    "LOCA_LAT": "deg",
+    "LOCA_NATE": "m",
+    "LOCA_NATN": "m",
+    "LOCA_LOCX": "m",
+    "LOCA_LOCY": "m",
+}
+ALL_PAIRS: tuple[CoordinateFamily, ...] = ("geographic", "national", "local")
+
+
+def _context_with_loca(*pairs: CoordinateFamily, **columns: list) -> AgsContext:
+    """Build a context with the imported holes BH01, BH02 and BH03, each with the given coordinate pairs.
+
+    The keyword arguments add or replace LOCA columns, one value per hole.
+    """
+    loca_ids = ["BH01", "BH02", "BH03"]
+    data: dict[str, list] = {"LOCA_ID": loca_ids}
+    for family in pairs or ALL_PAIRS:
+        data.update({column: [value] * len(loca_ids) for column, value in PAIR_VALUES[family].items()})
+    data.update(columns)
     context = AgsContext()
-    context.parse_ags(valid_ags_path)
-
-    context.get_table(LOCA)["LOCA_LLZ"] = "NZTM 2000"
-
-    assert context.crs_from_loca_llz() == {"EXAMPLE-1-CPT1": 2193}
+    context.set_table(LOCA, pd.DataFrame(data))
+    context.set_units(LOCA, {column: unit for column, unit in PAIR_UNITS.items() if column in data})
+    context.set_table(SCPG, pd.DataFrame({"LOCA_ID": loca_ids, "SCPG_TESN": ["1"] * len(loca_ids)}))
+    return context
 
 
 def test_unresolved_crs_lists_distinct_values_per_column() -> None:
@@ -512,19 +468,27 @@ def test_unresolved_crs_lists_distinct_values_per_column() -> None:
     assert context.unresolved_crs() == [("LOCA_GREF", "NOT A GRID"), ("LOCA_LLZ", "MGA94")]
 
 
-def test_coordinate_reference_system_gref_only(valid_ags_path):
-    """Test coordinate_reference_system returns GREF value when only GREF is available"""
+def test_unresolved_crs_ignores_locations_that_are_not_imported() -> None:
+    """Test the CRS names of LOCA rows without imported data are not reported"""
+    context = _context_with_loca("national", LOCA_GREF=["OSGB"] * 3)
+    loca = context.get_table(LOCA)
+    context.set_table(LOCA, pd.concat([loca, pd.DataFrame({"LOCA_ID": ["BH04"], "LOCA_GREF": ["MGA94"]})]))
+
+    assert context.unresolved_crs() == []
+
+
+def test_resolve_coordinates_gref_only(valid_ags_path: str) -> None:
+    """Test the national grid pair uses LOCA_GREF"""
     context = AgsContext()
     context.parse_ags(valid_ags_path)
 
-    loca_table = context.get_table(LOCA)
-    loca_table["LOCA_GREF"] = "OSGB"
+    context.get_table(LOCA)["LOCA_GREF"] = "OSGB"
 
-    assert context.coordinate_reference_system == 27700
+    assert context.resolve_coordinates() == CoordinateResolution("national", 27700)
 
 
-def test_coordinate_reference_system_llz_only(valid_ags_path):
-    """Test coordinate_reference_system returns LLZ value when only LLZ is available"""
+def test_resolve_coordinates_llz_only(valid_ags_path: str) -> None:
+    """Test the geographic pair uses LOCA_LLZ"""
     context = AgsContext()
     context.parse_ags(valid_ags_path)
 
@@ -533,11 +497,11 @@ def test_coordinate_reference_system_llz_only(valid_ags_path):
     loca_table[["LOCA_LON", "LOCA_LAT"]] = [174.8, -41.3]
     loca_table["LOCA_LLZ"] = "EPSG:4326"
 
-    assert context.coordinate_reference_system == 4326
+    assert context.resolve_coordinates() == CoordinateResolution("geographic", 4326)
 
 
-def test_coordinate_reference_system_uses_the_reference_for_the_selected_pair(valid_ags_path):
-    """Test a complete geographic pair uses LOCA_LLZ rather than the national-grid reference"""
+def test_resolve_coordinates_breaks_ties_in_candidate_order(valid_ags_path: str) -> None:
+    """Test the geographic pair is preferred when both pairs have an EPSG CRS"""
     context = AgsContext()
     context.parse_ags(valid_ags_path)
 
@@ -546,10 +510,10 @@ def test_coordinate_reference_system_uses_the_reference_for_the_selected_pair(va
     loca_table[["LOCA_LON", "LOCA_LAT"]] = [174.8, -41.3]
     loca_table["LOCA_LLZ"] = "EPSG:4326"
 
-    assert context.coordinate_reference_system == 4326
+    assert context.resolve_coordinates() == CoordinateResolution("geographic", 4326)
 
 
-def test_coordinate_reference_system_does_not_apply_llz_to_national_coordinates(valid_ags_path: str) -> None:
+def test_resolve_coordinates_does_not_apply_llz_to_national_coordinates(valid_ags_path: str) -> None:
     """Test LOCA_LLZ is ignored when the longitude/latitude pair is absent"""
     context = AgsContext()
     context.parse_ags(valid_ags_path)
@@ -559,30 +523,19 @@ def test_coordinate_reference_system_does_not_apply_llz_to_national_coordinates(
     loca_table["LOCA_LLZ"] = "EPSG:2193"
     loca_table[["LOCA_LON", "LOCA_LAT"]] = pd.NA
 
-    assert context.coordinate_reference_system is None
+    assert context.resolve_coordinates() == CoordinateResolution("national", None)
 
 
-def test_coordinate_reference_system_rejects_reference_with_wrong_coordinate_family() -> None:
-    context = _context_with_loca(LOCA_LLZ=["EPSG:2193"] * 3)
-
-    with pytest.raises(AgsFileInvalidException, match="LOCA_LON/LOCA_LAT are geographic coordinates") as error:
-        _ = context.coordinate_reference_system
-
-    assert error.value.code == "invalid_coordinates"
-    assert error.value.group == LOCA
-
-
-def test_coordinate_reference_system_neither_available(valid_ags_path):
-    """Test coordinate_reference_system returns None when neither GREF nor LLZ are available"""
+def test_resolve_coordinates_without_crs(valid_ags_path: str) -> None:
+    """Test a file without CRS references uses its complete pair without a CRS"""
     context = AgsContext()
     context.parse_ags(valid_ags_path)
 
-    # Neither column exists by default
-    assert context.coordinate_reference_system is None
+    assert context.resolve_coordinates() == CoordinateResolution("national", None)
 
 
-def test_coordinate_reference_system_local_gref(valid_ags_path):
-    """Test coordinate_reference_system returns 'unspecified' for LOCAL GREF"""
+def test_resolve_coordinates_local_gref(valid_ags_path: str) -> None:
+    """Test LOCA_GREF LOCAL declares the national grid pair as a local grid"""
     context = AgsContext()
     context.parse_ags(valid_ags_path)
 
@@ -592,78 +545,216 @@ def test_coordinate_reference_system_local_gref(valid_ags_path):
     loca_table["LOCA_LOCY"] = 200.0
     context.set_units(LOCA, {**context.get_units(LOCA), "LOCA_LOCX": "m", "LOCA_LOCY": "m"})
 
-    assert context.coordinate_reference_system == "unspecified"
+    assert context.resolve_coordinates() == CoordinateResolution("national", "unspecified")
 
 
-def _context_with_loca(**columns: list[str]) -> AgsContext:
-    context = AgsContext()
-    context.set_table(
-        LOCA,
-        pd.DataFrame(
-            {
-                "LOCA_ID": ["BH01", "BH02", "BH03"],
-                "LOCA_NATE": [100.0, 100.0, 100.0],
-                "LOCA_NATN": [200.0, 200.0, 200.0],
-                "LOCA_LON": [174.8, 174.8, 174.8],
-                "LOCA_LAT": [-41.3, -41.3, -41.3],
-                "LOCA_LOCX": [1.0, 1.0, 1.0],
-                "LOCA_LOCY": [2.0, 2.0, 2.0],
-                **columns,
-            }
-        ),
-    )
-    context.set_units(
-        LOCA,
-        {
-            "LOCA_NATE": "m",
-            "LOCA_NATN": "m",
-            "LOCA_LON": "deg",
-            "LOCA_LAT": "deg",
-            "LOCA_LOCX": "m",
-            "LOCA_LOCY": "m",
-        },
-    )
-    return context
+def test_resolve_coordinates_without_imported_holes() -> None:
+    """Test no family is chosen when no imported hole has a complete coordinate pair"""
+    context = _context_with_loca()
+    context.set_table(SCPG, pd.DataFrame({"LOCA_ID": ["OTHER"]}))
+
+    assert context.resolve_coordinates() == CoordinateResolution()
 
 
-def test_coordinate_reference_system_resolved_per_location():
-    """Test equivalent national-grid references resolve to one CRS across LOCA rows"""
+def test_resolve_coordinates_prefers_an_epsg_crs_to_the_candidate_order() -> None:
+    """Test a pair with an EPSG CRS is chosen over earlier pairs without one"""
     context = _context_with_loca(LOCA_GREF=["OSGB", "EPSG:27700", ""])
 
-    assert context.coordinate_reference_system == 27700
+    assert context.resolve_coordinates() == CoordinateResolution("national", 27700)
 
 
-def test_coordinate_reference_system_rows_without_crs_adopt_shared_crs(caplog):
-    """Test rows without a reference adopt a shared CRS only when they have that coordinate family"""
-    context = _context_with_loca(LOCA_GREF=["OSGB", "", "OSGB"])
+def test_resolve_coordinates_prefers_a_local_grid_to_no_crs() -> None:
+    """Test a pair declared as a local grid is chosen over earlier pairs without a CRS"""
+    context = _context_with_loca(LOCA_LREF=["SITE GRID"] * 3)
 
-    assert context.coordinate_reference_system == 27700
-    assert "No CRS declared for LOCA_IDs: ['BH02'], assuming 27700" in caplog.text
+    assert context.resolve_coordinates() == CoordinateResolution("local", "unspecified")
 
 
-def test_coordinate_reference_system_invalid_value_warns_once(caplog):
-    """Test an unresolvable CRS repeated across LOCA rows is reported once"""
-    context = _context_with_loca(LOCA_GREF=["NOT_A_CRS", "NOT_A_CRS", "NOT_A_CRS"])
+def test_resolve_coordinates_holes_without_reference_adopt_the_shared_crs() -> None:
+    """Test the holes without a reference adopt the CRS of the other holes using the same pair"""
+    context = _context_with_loca("national", LOCA_GREF=["OSGB", "", "OSGB"])
 
-    assert context.coordinate_reference_system is None
-    assert caplog.text.count("Could not determine CRS from LOCA_GREF: NOT_A_CRS") == 1
+    assert context.resolve_coordinates() == CoordinateResolution("national", 27700)
+
+
+def test_resolve_coordinates_with_unresolved_reference() -> None:
+    """Test an unrecognised CRS name leaves the pair without a CRS"""
+    context = _context_with_loca("national", LOCA_GREF=["NOT_A_CRS"] * 3)
+
+    assert context.resolve_coordinates() == CoordinateResolution("national", None)
+    assert context.unresolved_crs() == [("LOCA_GREF", "NOT_A_CRS")]
+
+
+@pytest.mark.parametrize(
+    ("family", "column", "references"),
+    [
+        ("national", "LOCA_GREF", ["OSGB", "MGA94", ""]),
+        ("national", "LOCA_GREF", ["MGA94", "OSGB", ""]),
+        ("geographic", "LOCA_LLZ", ["WGS84", "UNKNOWN_CRS", ""]),
+        ("national", "LOCA_GREF", ["MGA94", "MGA2020", ""]),
+        ("local", "LOCA_LREF", ["SITE A", "SITE B", ""]),
+        ("local", "LOCA_LREF", ["OSGB", "SITE A", ""]),
+    ],
+)
+def test_resolve_coordinates_does_not_treat_unresolved_declarations_as_missing(
+    family: CoordinateFamily, column: str, references: list[str]
+) -> None:
+    context = _context_with_loca(family, **{column: references})
+
+    with pytest.raises(AgsFileInvalidException, match="different coordinate reference systems") as error:
+        context.resolve_coordinates()
+
+    assert error.value.code == "invalid_coordinates"
+    assert error.value.group == LOCA
+    for value in (column, "BH01", "BH02"):
+        assert value in error.value.reason
+    for reference in references[:2]:
+        assert reference in str(error.value)
+        assert reference not in error.value.reason
+
+
+@pytest.mark.parametrize(
+    ("family", "column", "reference", "expected"),
+    [
+        ("national", "LOCA_GREF", "MGA94", None),
+        ("local", "LOCA_LREF", "SITE GRID", "unspecified"),
+    ],
+)
+def test_resolve_coordinates_accepts_one_unresolved_declaration_with_blank_references(
+    family: CoordinateFamily, column: str, reference: str, expected: str | None
+) -> None:
+    context = _context_with_loca(family, **{column: [reference, f" {reference.lower()} ", ""]})
+
+    assert context.resolve_coordinates() == CoordinateResolution(family, expected)
+
+
+def test_resolve_coordinates_uses_the_pair_shared_by_all_holes() -> None:
+    """Test a hole with an extra geographic pair does not prevent using the national pair shared by all the holes"""
+    context = _context_with_loca(
+        "national",
+        LOCA_GREF=["OSGB", "OSGB", "OSGB"],
+        LOCA_LON=[174.8, None, None],
+        LOCA_LAT=[-41.3, None, None],
+        LOCA_LLZ=["WGS84", "", ""],
+    )
+
+    assert context.resolve_coordinates() == CoordinateResolution("national", 27700)
+
+
+def test_resolve_coordinates_ignores_locations_that_are_not_imported() -> None:
+    """Test LOCA rows without imported data, or repeating a LOCA_ID, do not affect the resolution"""
+    context = _context_with_loca("national", LOCA_GREF=["OSGB"] * 3)
+    loca = context.get_table(LOCA)
+    extra = pd.DataFrame(
+        {"LOCA_ID": ["BH04", "BH01"], "LOCA_NATE": [1.0, 1.0], "LOCA_NATN": [2.0, 2.0], "LOCA_GREF": ["ITM", "ITM"]}
+    )
+    context.set_table(LOCA, pd.concat([loca, extra], ignore_index=True))
+
+    assert context.resolve_coordinates() == CoordinateResolution("national", 27700)
+
+
+@pytest.mark.parametrize(
+    ("columns", "ignored"),
+    [
+        ({"LOCA_GREF": ["OSGB", "OSGB", "ITM"]}, "different coordinate reference systems"),
+        ({"LOCA_GREF": ["OSGB", "MGA94", ""]}, "different coordinate reference systems"),
+        ({"LOCA_GREF": ["WGS84"] * 3}, "identifies a geographic CRS"),
+    ],
+    ids=["conflicting_crs", "unresolved_crs", "wrong_crs_type"],
+)
+def test_resolve_coordinates_falls_back_to_another_pair(columns: dict[str, list], ignored: str) -> None:
+    """Test a pair that cannot be used is reported and another pair shared by all the holes is used"""
+    context = _context_with_loca("geographic", "national", LOCA_LLZ=["WGS84"] * 3, **columns)
+
+    resolution = context.resolve_coordinates()
+
+    assert resolution == CoordinateResolution("geographic", 4326)
+    (reason,) = resolution.ignored
+    assert reason.startswith("LOCA_NATE/LOCA_NATN: ") and ignored in reason
 
 
 @pytest.mark.parametrize(
     "columns",
     [
         {"LOCA_GREF": ["OSGB", "OSGB", "ITM"]},
-        {"LOCA_GREF": ["OSGB", "", "OSGB"], "LOCA_LLZ": ["", "WGS84", ""]},
         {"LOCA_GREF": ["OSGB", "LOCAL", "OSGB"]},
     ],
-    ids=["different_gref", "gref_and_llz_rows", "national_and_local"],
+    ids=["different_gref", "national_and_local"],
 )
-def test_coordinate_reference_system_conflicting_locations_raise(columns):
-    """Test LOCA rows declaring different CRSs are rejected instead of sharing one CRS"""
-    context = _context_with_loca(**columns)
+def test_resolve_coordinates_conflicting_locations_raise(columns: dict[str, list]) -> None:
+    """Test LOCA rows declaring different CRSs for the only pair shared by all the holes are rejected"""
+    context = _context_with_loca("national", **columns)
 
     with pytest.raises(AgsFileInvalidException, match="LOCA rows declare different coordinate reference systems"):
-        _ = context.coordinate_reference_system
+        context.resolve_coordinates()
+
+
+def test_resolve_coordinates_rejects_reference_with_wrong_coordinate_family() -> None:
+    """Test a projected CRS declared for longitude/latitude is rejected"""
+    context = _context_with_loca("geographic", LOCA_LLZ=["EPSG:2193"] * 3)
+
+    with pytest.raises(AgsFileInvalidException, match="LOCA_LON/LOCA_LAT are geographic coordinates") as error:
+        context.resolve_coordinates()
+
+    assert error.value.code == "invalid_coordinates"
+    assert error.value.group == LOCA
+
+
+def test_resolve_coordinates_rejects_holes_without_a_shared_pair() -> None:
+    """Test holes positioned by different pairs are rejected, naming the holes each pair is missing for"""
+    context = _context_with_loca(
+        "geographic",
+        "national",
+        LOCA_LON=[174.8, None, None],
+        LOCA_LAT=[-41.3, None, None],
+        LOCA_NATE=[None, 100.0, None],
+        LOCA_NATN=[None, 200.0, None],
+    )
+
+    with pytest.raises(AgsFileInvalidException) as error:
+        context.resolve_coordinates()
+
+    assert str(error.value).startswith("No coordinate pair can position all the imported holes.")
+    assert "LOCA_LON/LOCA_LAT is missing for LOCA_IDs ['BH02']." in str(error.value)
+    assert "LOCA_NATE/LOCA_NATN is missing for LOCA_IDs ['BH01']." in str(error.value)
+    assert error.value.code == "invalid_coordinates"
+    assert error.value.group == LOCA
+
+
+@pytest.mark.parametrize("problem", ["conflict", "crs_type", "units"])
+def test_coordinate_rejection_reports_every_family_problem(problem: str) -> None:
+    from evo.data_converters.ags.diagnostics import AgsSource
+    from evo.data_converters.ags.importer.parse_ags_files import diagnostics_for_exception
+
+    context = _context_with_loca(
+        "national",
+        LOCA_GREF=["OSGB", "OSGB", "ITM"] if problem == "conflict" else ["WGS84"] * 3,
+        LOCA_LON=[174.8, None, None],
+        LOCA_LAT=[-41.3, None, None],
+        LOCA_LLZ=["OSGB", "", ""],
+    )
+    if problem == "units":
+        context.set_units(LOCA, {**context.get_units(LOCA), "LOCA_NATE": "s"})
+
+    with pytest.raises(AgsFileInvalidException) as error:
+        context.resolve_coordinates()
+
+    source = AgsSource(0, "conflicting.ags")
+    (issue,) = diagnostics_for_exception(error.value, (source,))
+    assert (issue.code, issue.group, issue.sources) == ("invalid_coordinates", LOCA, (source,))
+    message_detail, reason_detail = {
+        "conflict": ("different coordinate reference systems", "different coordinate reference systems"),
+        "crs_type": ("identifies a geographic CRS", "Use a projected CRS in LOCA_GREF"),
+        "units": ("LOCA_NATE has unsupported unit 's'", "LOCA_NATE has unsupported unit 's'"),
+    }[problem]
+    assert message_detail in str(error.value)
+    assert reason_detail in issue.reason
+    assert "LOCA_LON/LOCA_LAT are geographic coordinates" in str(error.value)
+    assert "Use a geographic CRS in LOCA_LLZ" in issue.reason
+    for message in (str(error.value), issue.reason):
+        assert "LOCA_NATE/LOCA_NATN" in message
+        assert "LOCA_LON/LOCA_LAT is missing for LOCA_IDs ['BH02', 'BH03']." in message
+        assert "LOCA_LOCX/LOCA_LOCY is missing for LOCA_IDs ['BH01', 'BH02', 'BH03']." in message
 
 
 def test_parse_ags_rejects_conflicting_crs(conflicting_crs_ags_path: str) -> None:
@@ -675,22 +766,52 @@ def test_parse_ags_rejects_conflicting_crs(conflicting_crs_ags_path: str) -> Non
         context.parse_ags(conflicting_crs_ags_path)
 
     assert error.value.code == "invalid_coordinates"
-    assert error.value.reason == "Use one coordinate reference system for all LOCA rows."
+    assert "different coordinate reference systems in LOCA_GREF" in error.value.reason
+    assert "Use one coordinate pair, with one CRS and usable units" in error.value.reason
 
 
-@pytest.mark.parametrize("include_required_groups", [True, False])
-def test_validate_ags_reports_conflicting_crs(include_required_groups: bool) -> None:
-    context = _context_with_loca(LOCA_GREF=["OSGB", "ITM", "OSGB"])
-    if include_required_groups:
-        for group in AgsContext.REQUIRED_GROUPS:
-            context.set_heading(group, ["LOCA_ID"])
+def _context_for_merge(*pairs: CoordinateFamily, loca_ids: list[str], **columns: list) -> AgsContext:
+    context = _context_with_loca(*pairs, **columns)
+    context.get_table(LOCA)["LOCA_ID"] = loca_ids
+    context.get_table(SCPG)["LOCA_ID"] = loca_ids
+    context.set_table(PROJ, pd.DataFrame({"PROJ_ID": ["P1"]}))
+    return context
 
-    errors = context.validate_ags()
 
-    assert any("different coordinate reference systems" in error for error in errors)
-    if not include_required_groups:
-        assert "Missing required group: SCPT." in errors
-        assert any("Missing importable groups" in error for error in errors)
+def test_merge_accepts_files_sharing_a_coordinate_pair() -> None:
+    """Test files resolving to different pairs can be merged when one pair and CRS positions all their holes"""
+    first = _context_for_merge("national", loca_ids=["BH01", "BH02", "BH03"], LOCA_GREF=["OSGB"] * 3)
+    second = _context_for_merge(
+        "geographic", "national", loca_ids=["BH04", "BH05", "BH06"], LOCA_GREF=["OSGB"] * 3, LOCA_LLZ=["WGS84"] * 3
+    )
+    assert second.resolve_coordinates() == CoordinateResolution("geographic", 4326)
+
+    assert first.validate_merge(second) == []
+
+
+def test_merge_does_not_assign_a_known_crs_to_unresolved_declarations() -> None:
+    first = _context_for_merge("national", loca_ids=["BH01", "BH02", "BH03"], LOCA_GREF=["OSGB"] * 3)
+    second = _context_for_merge("national", loca_ids=["BH04", "BH05", "BH06"], LOCA_GREF=["MGA94"] * 3)
+    assert first.resolve_coordinates() == CoordinateResolution("national", 27700)
+    assert second.resolve_coordinates() == CoordinateResolution("national", None)
+
+    with pytest.raises(AgsIncompatibleMergeError, match="different coordinate reference systems") as error:
+        first.merge(second)
+
+    assert error.value.group == LOCA
+    assert "LOCA_NATE/LOCA_NATN" in error.value.reason
+    assert "different coordinate reference systems in LOCA_GREF" in error.value.reason
+    assert "MGA94" not in error.value.reason
+    assert first.get_table(LOCA)["LOCA_ID"].tolist() == ["BH01", "BH02", "BH03"]
+
+
+def test_merge_rejects_files_without_a_shared_coordinate_pair() -> None:
+    """Test files whose holes cannot be positioned by one pair and CRS once merged are not merged"""
+    first = _context_for_merge("national", loca_ids=["BH01", "BH02", "BH03"], LOCA_GREF=["OSGB"] * 3)
+    second = _context_for_merge("geographic", loca_ids=["BH04", "BH05", "BH06"], LOCA_LLZ=["WGS84"] * 3)
+
+    with pytest.raises(AgsIncompatibleMergeError, match="Incompatible CRS: first has '27700', second has '4326'"):
+        first.validate_merge(second)
 
 
 def test_merge_with_conflicting_crs_file_skipped(test_elevations_ags_path, conflicting_crs_ags_path, caplog):

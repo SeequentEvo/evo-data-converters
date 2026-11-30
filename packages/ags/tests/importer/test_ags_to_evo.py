@@ -216,6 +216,43 @@ def test_conflicting_crs_file_is_skipped(
     assert "LOCA rows declare different coordinate reference systems" in caplog.text
 
 
+@pytest.mark.parametrize("merge_files", [True, False])
+def test_unresolved_crs_does_not_inherit_another_holes_crs(
+    evo_metadata: EvoWorkspaceMetadata,
+    test_elevations_ags_path: str,
+    tmp_path: Path,
+    merge_files: bool,
+) -> None:
+    text = Path(test_elevations_ags_path).read_text()
+    original = '"BH02","200.00","2000.00","OSGB"'
+    assert original in text
+    filepath = tmp_path / "unresolved_crs.ags"
+    filepath.write_text(text.replace(original, '"BH02","200.00","2000.00","MGA94"'))
+    issues: list[AgsDiagnostic] = []
+
+    result = asyncio.run(
+        convert_ags(
+            filepaths=[str(filepath), test_elevations_ags_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
+            merge_files=merge_files,
+            diagnostics=issues,
+        )
+    )
+
+    assert [collection.name for collection in result] == ["test_elevations"]
+    (error,) = [issue for issue in issues if issue.severity == "error"]
+    assert (error.code, error.group, error.sources) == (
+        "invalid_coordinates",
+        "LOCA",
+        (AgsSource(0, filepath.name),),
+    )
+    assert "different coordinate reference systems in LOCA_GREF" in error.reason
+    assert "OSGB" not in error.reason and "MGA94" not in error.reason
+    for detail in ("BH02", "LOCA_LON/LOCA_LAT", "LOCA_NATE/LOCA_NATN", "LOCA_LOCX/LOCA_LOCY"):
+        assert detail in error.reason
+
+
 def test_duplicate_loca_id_across_files_raises_warning(evo_metadata, valid_ags_2a_path, invalid_ags_2b_path, caplog):
     result = asyncio.run(
         convert_ags(
