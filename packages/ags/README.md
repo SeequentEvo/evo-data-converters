@@ -80,7 +80,16 @@ combined into one collection. Set `merge_files=False` to keep them separate.
 
 To convert without publishing to Evo, add `publish_objects=False`.
 
-For a complete working example, see the [convert-ags notebook](./samples/convert-ags/convert-ags.ipynb).
+For an example that publishes the bundled CPT files, see the
+[convert-ags notebook](./code-samples/convert-ags/convert-ags.ipynb). Fill in your `client_id` in its first cell,
+then from the repository root run:
+
+```shell
+cd packages/ags/code-samples/convert-ags
+uv run --extra notebooks jupyter notebook convert-ags.ipynb
+```
+
+Select your organisation and workspace in the sign-in widget before running the publish cell.
 
 ### Warnings and errors
 
@@ -157,3 +166,7 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+
+The sample AGS files in [code-samples/convert-ags/data/input](./code-samples/convert-ags/data/input/README.md) are
+third-party data from the Netherlands Enterprise Agency (RVO), licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They are not covered by the Apache 2.0 license.

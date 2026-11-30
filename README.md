@@ -95,6 +95,7 @@ It should open a browser where you can open the notebooks for the current direct
 
 For examples of how to use Evo data converters, please refer to the samples in each convertor of the `packages` directory.
 
+- [AGS](packages/ags/code-samples)
 - [DUF](packages/duf/code-samples)
 - [GOCAD](packages/gocad/code-samples)
 - [Image](packages/image/code-samples)
