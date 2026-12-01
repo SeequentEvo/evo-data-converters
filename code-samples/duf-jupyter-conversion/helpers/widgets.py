@@ -427,7 +427,7 @@ async def create_duf_widget(manager, cache_location: str = "notebook-data"):
     return ui
 
 
-async def create_duf_widget_advanced(manager, cache_location: str = "notebook-data"):
+async def create_duf_widget_advanced(manager, cache_location: str = "notebook-data", sort_layers: bool = False):
     event_loop = asyncio.get_running_loop()
 
     env_file_path = Path(cache_location) / ".env"
@@ -535,7 +535,7 @@ async def create_duf_widget_advanced(manager, cache_location: str = "notebook-da
         async def do_read():
             try:
                 loop = asyncio.get_running_loop()
-                layer_info = await loop.run_in_executor(None, read_duf_layers, state["selected_file_path"])
+                layer_info = await loop.run_in_executor(None, read_duf_layers, state["selected_file_path"], sort_layers)
 
                 layer_cbs = []
 

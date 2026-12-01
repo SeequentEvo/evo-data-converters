@@ -137,6 +137,12 @@ display(ui)
 
 After you select a file, click **Read Layers** to list the layers in the DUF file. Tick the layers you want, or use **Select All Layers**, and then click **Convert & Publish**.
 
+Layers are listed in the order they appear in the DUF file by default. To list them in alphabetical order, pass `sort_layers=True`:
+
+```python
+ui = await create_duf_widget_advanced(manager, sort_layers=True)
+```
+
 ## How it works
 
 The notebook calls `convert_duf` from the [evo-data-converters-duf](../../packages/duf/README.md) package with these settings:

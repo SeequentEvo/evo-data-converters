@@ -38,11 +38,13 @@ async def convert_duf_to_evo(
     return objects_metadata
 
 
-def read_duf_layers(filepath):
+def read_duf_layers(filepath, sort_layers: bool = False):
     """Read a DUF file and return layer information.
 
     Args:
         filepath: Full path to the .duf file.
+        sort_layers: If True, return layers sorted alphabetically by name (case-insensitive).
+            Otherwise, layers are returned in the order they appear in the file.
 
     Returns:
         List of dicts with 'name' and 'count' keys describing each layer.
@@ -63,5 +65,8 @@ def read_duf_layers(filepath):
                 "count": len(objs),
             }
         )
+
+    if sort_layers:
+        layer_info.sort(key=lambda info: info["name"].casefold())
 
     return layer_info
