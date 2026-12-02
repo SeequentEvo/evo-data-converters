@@ -280,6 +280,23 @@ class TestPathHelpers:
         ]
         assert path.dtypes.astype(str).tolist() == ["float64", "float64", "float64"]
 
+    def test_build_path_adds_final_depth_below_the_deepest_station(self):
+        collars = pd.DataFrame({"hole_index": [1, 2], "final_depth": [30.0, 20.0]})
+        stations = pd.DataFrame({"hole_index": [1, 1, 2, 2], "distance": [10.0, 20.0, 10.0, 20.0]})
+
+        path, holes = build_path(collars, stations)
+
+        assert path["distance"].tolist() == [10.0, 20.0, 30.0, 10.0, 20.0]
+        assert holes[["hole_index", "offset", "count"]].values.tolist() == [[1, 0, 3], [2, 3, 2]]
+
+    def test_final_depth_station_below_horn_keeps_the_existing_orientation_policy(self):
+        collars = pd.DataFrame({"hole_index": [1], "final_depth": [15.0]})
+        stations = pd.DataFrame({"hole_index": [1, 1], "distance": [5.0, 10.0]})
+
+        path, _ = build_path(collars, stations, horn_intervals((1, 0.0, 10.0, 70.0, 45.0)))
+
+        assert path.values.tolist() == [[5.0, 70.0, 45.0], [10.0, 70.0, 45.0], [15.0, 90.0, 0.0]]
+
     def test_build_path_without_stations_returns_empty_path_and_zero_chunks(self):
         collars = pd.DataFrame({"hole_index": [1, 2], "final_depth": [np.nan, 0.0]})
 

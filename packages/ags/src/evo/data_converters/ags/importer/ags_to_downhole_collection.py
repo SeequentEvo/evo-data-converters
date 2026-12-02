@@ -425,7 +425,8 @@ def build_path(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build the path of the Downhole Collection and the chunks locating the stations of every hole in it.
 
-    A hole without stations gets a single station at its final depth, or no station when that is unknown. The top and
+    A hole whose final depth is below its deepest station, or that has no stations, gets a station at its final depth,
+    so that the path covers all the measurements of the hole, such as GEOL intervals below the CPT readings. The top and
     base of the HORN intervals are added as stations, unless they are at or above the collar, so that each interval
     orients the part of the path between them, see orient_stations. The stations are ordered by depth in each hole.
 
@@ -440,9 +441,8 @@ def build_path(
     stations = stations[list(distance_dtypes)].astype(distance_dtypes)
 
     final_depth = collars_df["final_depth"]
-    needs_station = (
-        ~collars_df["hole_index"].isin(stations["hole_index"]) & np.isfinite(final_depth) & (final_depth > 0)
-    )
+    deepest_station = collars_df["hole_index"].map(stations.groupby("hole_index")["distance"].max())
+    needs_station = np.isfinite(final_depth) & (final_depth > 0) & ~(deepest_station >= final_depth)
     final_stations = pd.DataFrame(
         {"hole_index": collars_df.loc[needs_station, "hole_index"], "distance": final_depth[needs_station]}
     ).astype(distance_dtypes)

@@ -268,8 +268,9 @@ class TestCreateFromParsedAgs:
         assert chunk_rows(scpp.holes) == [(1, 0, 2)]
         geol = get_collection(result, "GEOL")
         assert chunk_rows(geol.holes) == [(1, 0, 2)]
-        assert chunk_rows(result.holes) == [(1, 0, 3), (2, 3, 2)]
-
+        # CPT-14 gets a station at its 3 m GEOL base, below its last CPT reading
+        assert chunk_rows(result.holes) == [(1, 0, 4), (2, 4, 2)]
+        assert result.path["distance"].tolist() == [0.0, 1.0, 2.0, 3.0, 0.0, 1.0]
         assert push_warnings(caplog) == [
             "Multiple CPT pushes found for LOCA_ID 'CPT-14'. Only the first push ('1') was imported. "
             "Pushes '2' and '3' were not imported because multiple pushes per location are not currently supported."
@@ -293,6 +294,24 @@ class TestCreateFromParsedAgs:
         assert chunk_rows(result.holes) == [(1, 0, 5), (2, 5, 6), (3, 11, 1)]
         assert result.path["distance"].iloc[-1] == 10.0
         assert push_warnings(caplog) == []
+
+    def test_path_and_bounding_box_reach_geol_below_the_deepest_cpt_reading(self, valid_ags_with_geol_path):
+        context = AgsContext()
+        context.parse_ags(valid_ags_with_geol_path)
+        geol = context.get_table(GEOL)
+        geol.loc[(geol["LOCA_ID"] == "BH01") & (geol["GEOL_BASE"] == 20.0), "GEOL_BASE"] = 30.0
+        context.set_table(GEOL, geol)
+
+        result = create_from_parsed_ags(context)
+
+        collars = collar_frame(result)
+        assert collars.loc[0, "hole_id"] == "BH01"
+        assert collars.loc[0, "final"] == 30.0
+        # BH01 keeps its five CPT stations and gets one more at the base of its deepest GEOL interval
+        assert chunk_rows(result.holes) == [(1, 0, 6), (2, 6, 6), (3, 12, 1)]
+        assert result.path["distance"].iloc[:6].tolist() == [0.0, 5.0, 10.0, 15.0, 20.0, 30.0]
+        assert result.path[["dip", "azimuth"]].iloc[5].tolist() == [90.0, 0.0]
+        assert result.compute_bounding_box().min_z == collars["z"].min() - 30.0
 
     def test_collections_and_hole_chunks(self, mock_ags_context):
         result = create_from_parsed_ags(mock_ags_context)
@@ -324,20 +343,22 @@ class TestCreateFromParsedAgs:
     def test_path_follows_measured_depths(self, mock_ags_context):
         result = create_from_parsed_ags(mock_ags_context)
 
+        # BH02 gets a station at its 10 m GEOL base, below its last CPT reading
         assert result.path[["distance", "dip", "azimuth"]].values.tolist() == [
             [5.1, 90.0, 0.0],
             [5.2, 90.0, 0.0],
             [6.1, 90.0, 0.0],
             [6.2, 90.0, 0.0],
+            [10.0, 90.0, 0.0],
             [7.1, 90.0, 0.0],
         ]
-        assert chunk_rows(result.holes) == [(1, 0, 2), (2, 2, 2), (3, 4, 1)]
+        assert chunk_rows(result.holes) == [(1, 0, 2), (2, 2, 3), (3, 5, 1)]
         box = result.compute_bounding_box()
         assert box.min_x == pytest.approx(100.0)
         assert box.max_x == pytest.approx(300.0)
         assert box.min_y == pytest.approx(1000.0)
         assert box.max_y == pytest.approx(3000.0)
-        assert box.min_z == pytest.approx(-10.98)
+        assert box.min_z == pytest.approx(-14.78)
         assert box.max_z == pytest.approx(5.0)
 
     @staticmethod
@@ -368,10 +389,10 @@ class TestCreateFromParsedAgs:
         result = create_from_parsed_ags(mock_ags_context)
 
         # Each HORN_BASE is added as a station, so the paths run to the base of their interval.
-        assert result.path["distance"].tolist() == [5.1, 5.2, 20.0, 6.1, 6.2, 20.0, 7.1, 20.0]
-        assert result.path["dip"].tolist() == [85.0, 85.0, 85.0, 80.0, 80.0, 80.0, 75.0, 75.0]
-        assert result.path["azimuth"].tolist() == [45.0, 45.0, 45.0, 90.0, 90.0, 90.0, 135.0, 135.0]
-        assert chunk_rows(result.holes) == [(1, 0, 3), (2, 3, 3), (3, 6, 2)]
+        assert result.path["distance"].tolist() == [5.1, 5.2, 20.0, 6.1, 6.2, 10.0, 20.0, 7.1, 20.0]
+        assert result.path["dip"].tolist() == [85.0, 85.0, 85.0, 80.0, 80.0, 80.0, 80.0, 75.0, 75.0]
+        assert result.path["azimuth"].tolist() == [45.0, 45.0, 45.0, 90.0, 90.0, 90.0, 90.0, 135.0, 135.0]
+        assert chunk_rows(result.holes) == [(1, 0, 3), (2, 3, 4), (3, 7, 2)]
 
     def test_horn_orients_holes_without_distance_measurements(self, mock_ags_context):
         horn = pd.DataFrame(
@@ -418,8 +439,8 @@ class TestCreateFromParsedAgs:
             result = create_from_parsed_ags(mock_ags_context)
 
         assert "Ignoring 1 HORN rows" in caplog.text
-        assert result.path["distance"].tolist() == [5.1, 5.2, 6.1, 6.2, 20.0, 7.1]
-        assert result.path["dip"].tolist() == [90.0, 90.0, 80.0, 80.0, 80.0, 90.0]
+        assert result.path["distance"].tolist() == [5.1, 5.2, 6.1, 6.2, 10.0, 20.0, 7.1]
+        assert result.path["dip"].tolist() == [90.0, 90.0, 80.0, 80.0, 80.0, 80.0, 90.0]
 
     def test_geol_only_and_empty_distance_group(self, mock_ags_context):
         original_get_table = mock_ags_context.get_table.side_effect

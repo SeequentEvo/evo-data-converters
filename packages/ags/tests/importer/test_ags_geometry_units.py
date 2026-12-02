@@ -175,10 +175,11 @@ def test_collections_keep_source_units_while_path_and_final_depths_use_the_crs_u
     assert scpp.table["to"].tolist() == pytest.approx([10, 20])
     assert geol.table["from"].tolist() == [0, 1.5]
     assert geol.table["to"].tolist() == pytest.approx([15, 30])
-    assert dhc.path["distance"].tolist() == pytest.approx([0, 0.01, 0.02, 0, 0.01])
+    assert dhc.path["distance"].tolist() == pytest.approx([0, 0.01, 0.02, 0.03, 0, 0.01])
     # The HORN interval from 10 mm to 2 cm orients the step of the path that ends at 0.02 m.
-    assert dhc.path["dip"].tolist() == [90, 90, 45, 90, 90]
-    assert dhc.path["azimuth"].tolist() == [0, 0, 135, 0, 0]
+    # The final station at the 3 cm GEOL base is below the HORN interval, so it is vertical.
+    assert dhc.path["dip"].tolist() == [90, 90, 45, 90, 90, 90]
+    assert dhc.path["azimuth"].tolist() == [0, 0, 135, 0, 0, 0]
 
 
 def append_horn(filepath: Path, angle_unit: str, *rows: str) -> Path:
