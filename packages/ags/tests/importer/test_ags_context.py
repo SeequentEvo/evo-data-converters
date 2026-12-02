@@ -281,6 +281,17 @@ def test_valid_ags_units(valid_ags_path):
     assert context.get_units("MISSING") == {}
 
 
+def test_synthetic_measurements_and_missing_values(valid_ags_1a_path):
+    context = AgsContext()
+    context.parse_ags(valid_ags_1a_path)
+
+    scpt = context.get_table(SCPT)
+    assert scpt["SCPT_DPTH"].tolist() == pytest.approx([0.0, 0.02, 0.04, 0.06, 0.08, 0.10, 0.12])
+    assert scpt["SCPT_RES"].tolist() == pytest.approx([1.0, 1.125, 1.25, 1.375, 1.5, 1.625, 1.75])
+    assert scpt["SCPT_FRES"].isna().tolist() == [True, True, False, False, False, False, False]
+    assert scpt["SCPT_FRR"].iloc[2:].tolist() == pytest.approx([2.2, 2.3, 2.4, 2.5, 2.6])
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
@@ -334,10 +345,10 @@ def test_dms_to_degrees_without_unreadable_values_does_not_warn(caplog):
 def test_dms_columns_are_parsed(tmp_path, valid_ags_path):
     """DMS values in LOCA_LAT and LOCA_LON are read as decimal degrees"""
     text = Path(valid_ags_path).read_text()
-    loca_row = '"50.49","2025-06-17","","","","","","",""'
+    loca_row = '"12.00","2025-01-15","","","","","","",""'
     assert text.count(loca_row) == 1
     path = tmp_path / "dms.ags"
-    path.write_text(text.replace(loca_row, '"50.49","2025-06-17","","","","","51:28:52.498N","0:07:39.6W",""'))
+    path.write_text(text.replace(loca_row, '"12.00","2025-01-15","","","","","51:28:52.498N","0:07:39.6W",""'))
 
     context = AgsContext()
     context.parse_ags(path)
@@ -886,7 +897,7 @@ def test_duplicate_loca_ids_during_merge(valid_ags_2a_path, invalid_ags_2b_path,
     assert len(loca_table) == 1
     assert loca_table.iloc[0]["LOCA_ID"] == "EXAMPLE-2-CPT1"
     # Verify we kept the coordinates from first file
-    assert loca_table.iloc[0]["LOCA_NATE"] == 575800.00
+    assert loca_table.iloc[0]["LOCA_NATE"] == 151000.00
 
 
 def test_merge_idempotent(valid_ags_1a_path):
@@ -940,10 +951,10 @@ def test_merge_two_files_same_proj_id(valid_ags_1a_path, valid_ags_1b_path):
     # Verify LOCA coordinates are preserved
     cpt1_row = loca_table[loca_table["LOCA_ID"] == "EXAMPLE-1-CPT1"].iloc[0]
     cpt2_row = loca_table[loca_table["LOCA_ID"] == "EXAMPLE-1-CPT2"].iloc[0]
-    assert cpt1_row["LOCA_NATE"] == 575784.00
-    assert cpt1_row["LOCA_NATN"] == 5807006.00
-    assert cpt2_row["LOCA_NATE"] == 575784.00
-    assert cpt2_row["LOCA_NATN"] == 5807006.00
+    assert cpt1_row["LOCA_NATE"] == 150000.00
+    assert cpt1_row["LOCA_NATN"] == 250000.00
+    assert cpt2_row["LOCA_NATE"] == 150000.00
+    assert cpt2_row["LOCA_NATN"] == 250000.00
 
     # Verify SCPG table has both test entries
     scpg_table = context1.get_table(SCPG)
@@ -1031,8 +1042,8 @@ def test_merge_handles_duplicate_loca_ids_correctly(valid_ags_2a_path, invalid_a
     cpt1_2b_nate = loca_2b["LOCA_NATE"].iloc[0]
     cpt1_2b_natn = loca_2b["LOCA_NATN"].iloc[0]
     # Verify 2b has different coordinates
-    assert cpt1_2b_nate == 600000.00  # Different from 2a
-    assert cpt1_2b_natn == 5807020.00
+    assert cpt1_2b_nate == 152000.00  # Different from 2a
+    assert cpt1_2b_natn == 251000.00
 
     context_2a.merge(other=context_2b)
 
@@ -1045,9 +1056,9 @@ def test_merge_handles_duplicate_loca_ids_correctly(valid_ags_2a_path, invalid_a
     assert loca_merged["LOCA_ID"].iloc[0] == "EXAMPLE-2-CPT1"
 
     # Verify we kept the coordinates from 2a (first context), NOT from 2b
-    assert loca_merged["LOCA_NATE"].iloc[0] == cpt1_2a_nate == 575800.00
+    assert loca_merged["LOCA_NATE"].iloc[0] == cpt1_2a_nate == 151000.00
     assert loca_merged["LOCA_NATE"].iloc[0] != cpt1_2b_nate
-    assert loca_merged["LOCA_NATN"].iloc[0] == cpt1_2a_natn == 5807020.00
+    assert loca_merged["LOCA_NATN"].iloc[0] == cpt1_2a_natn == 251000.00
 
     # Verify SCPG and SCPT tables also kept data from first context
     scpg_merged = context_2a.get_table(SCPG)

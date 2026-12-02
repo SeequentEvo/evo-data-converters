@@ -167,6 +167,8 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
-The sample AGS files in [code-samples/convert-ags/data/input](./code-samples/convert-ags/data/input/README.md) are
-third-party data from the Netherlands Enterprise Agency (RVO), licensed under
-[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They are not covered by the Apache 2.0 license.
+The four Hollandse Kust (zuid) AGS sample files in
+[code-samples/convert-ags/data/input](./code-samples/convert-ags/data/input/README.md) are third-party data
+from the Netherlands Enterprise Agency (Rijksdienst voor Ondernemend Nederland, RVO), licensed under
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). They are not covered by the Apache 2.0
+license. See the [sample data README](./code-samples/convert-ags/data/input/README.md) for attribution and source.

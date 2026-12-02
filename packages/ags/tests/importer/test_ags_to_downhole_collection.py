@@ -505,8 +505,8 @@ class TestCoordinateColumnHandling:
         context = AgsContext()
         context.parse_ags(valid_ags_path)
         loca = context.get_table(LOCA)
-        loca["LOCA_NATE"] = 575784.0
-        loca["LOCA_NATN"] = 5807006.0
+        loca["LOCA_NATE"] = 150000.0
+        loca["LOCA_NATN"] = 250000.0
         loca["LOCA_LOCX"] = 100.0
         loca["LOCA_LOCY"] = 200.0
         loca["LOCA_LON"] = 174.8
@@ -548,7 +548,7 @@ class TestCoordinateColumnHandling:
         dhc = create_from_parsed_ags(coordinate_context)
 
         assert dhc.distance_unit == "ft[US]"
-        assert dhc.properties["x"].iloc[0] == pytest.approx(575784 * 3937 / 1200, rel=1e-12)
+        assert dhc.properties["x"].iloc[0] == pytest.approx(150000 * 3937 / 1200, rel=1e-12)
         assert dhc.collections[0].unit == "m"
 
     @pytest.mark.parametrize(
@@ -576,7 +576,7 @@ class TestCoordinateColumnHandling:
         result = create_from_parsed_ags(coordinate_context, diagnostics=issues)
 
         assert result.coordinate_reference_system == EpsgCode(epsg)
-        assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]]
+        assert result.properties[["x", "y"]].values.tolist() == [[150000.0, 250000.0]]
         assert issues == []
 
     def test_unresolved_crs_is_reported_and_left_unspecified(
@@ -591,7 +591,7 @@ class TestCoordinateColumnHandling:
         result = create_from_parsed_ags(coordinate_context, diagnostics=issues)
 
         assert result.coordinate_reference_system is None
-        assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]] * 2
+        assert result.properties[["x", "y"]].values.tolist() == [[150000.0, 250000.0]] * 2
         assert [(issue.code, issue.severity, issue.group) for issue in issues] == [("unresolved_crs", "warning", LOCA)]
         assert issues[0].sources == coordinate_context.sources
         assert "LOCA_GREF value 'MGA94' is not a recognised coordinate reference system" in issues[0].reason
@@ -613,7 +613,7 @@ class TestCoordinateColumnHandling:
         ("reference_column", "crs_name", "expected_coordinates"),
         [
             ("LOCA_LLZ", "WGS84", [[174.8, -41.3]]),
-            ("LOCA_GREF", "OSGB", [[575784.0, 5807006.0]]),
+            ("LOCA_GREF", "OSGB", [[150000.0, 250000.0]]),
         ],
     )
     def test_reference_selects_only_its_coordinate_pair(
@@ -668,7 +668,7 @@ class TestCoordinateColumnHandling:
 
         result = create_from_parsed_ags(coordinate_context)
 
-        assert result.properties[["hole_id", "x", "y"]].values.tolist() == [["EXAMPLE-1-CPT1", 575784.0, 5807006.0]]
+        assert result.properties[["hole_id", "x", "y"]].values.tolist() == [["EXAMPLE-1-CPT1", 150000.0, 250000.0]]
         assert "Excluding collars and measurements without complete finite coordinates for holes: ['SITE']" in (
             caplog.text
         )
@@ -706,8 +706,8 @@ class TestCoordinateColumnHandling:
 
         assert result.coordinate_reference_system == EpsgCode(27700)
         assert result.properties[["hole_id", "x", "y"]].values.tolist() == [
-            ["EXAMPLE-1-CPT1", 575784.0, 5807006.0],
-            ["NATIONAL", 575784.0, 5807006.0],
+            ["EXAMPLE-1-CPT1", 150000.0, 250000.0],
+            ["NATIONAL", 150000.0, 250000.0],
         ]
 
     def test_holes_positioned_by_different_pairs_raise(self, coordinate_context: AgsContext) -> None:
@@ -738,7 +738,7 @@ class TestCoordinateColumnHandling:
         result = create_from_parsed_ags(coordinate_context, diagnostics=issues)
 
         assert result.coordinate_reference_system == EpsgCode(27700)
-        assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]] * 2
+        assert result.properties[["x", "y"]].values.tolist() == [[150000.0, 250000.0]] * 2
         (issue,) = issues
         assert (issue.code, issue.hole_id, issue.group) == ("missing_crs", "UNDECLARED", LOCA)
         assert "27700" in issue.reason
@@ -809,13 +809,13 @@ class TestCoordinateColumnHandling:
         result = create_from_parsed_ags(coordinate_context)
 
         assert result.coordinate_reference_system is None
-        assert result.properties[["x", "y"]].values.tolist() == [[575784.0, 5807006.0]]
+        assert result.properties[["x", "y"]].values.tolist() == [[150000.0, 250000.0]]
         assert "coordinate columns cannot be verified" in caplog.text
 
     @pytest.mark.parametrize(
         ("reference_column", "crs_name", "expected"),
         [
-            ("LOCA_GREF", "LOCAL", [[575784.0, 5807006.0, 0.0]]),
+            ("LOCA_GREF", "LOCAL", [[150000.0, 250000.0, 0.0]]),
             ("LOCA_LLZ", "LOCAL", [[174.8, -41.3, 0.0]]),
             ("LOCA_LREF", "SITE GRID", [[100.0, 200.0, 0.0]]),
         ],

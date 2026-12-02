@@ -248,7 +248,7 @@ def test_centimetre_collars_and_metre_readings_keep_their_units(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_1b_path: str, tmp_path: Path
 ) -> None:
     cm = with_units(valid_ags_1b_path, tmp_path / "cm.ags", LOCA_NATE="cm", LOCA_NATN="cm", LOCA_GL="cm")
-    cm.write_text(cm.read_text().replace('"575784.00","5807006.00","OSGB",""', '"569311","5784327","","-478"'))
+    cm.write_text(cm.read_text().replace('"150000.00","250000.00","OSGB",""', '"569311","5784327","","-478"'))
     (dhc,) = asyncio.run(convert_ags([str(cm)], evo_workspace_metadata=evo_metadata, publish_objects=False))
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.distance_unit == "cm"
@@ -397,7 +397,7 @@ def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
         Path(valid_ags_1a_path)
         .read_text()
         .replace(
-            '"50.49","2025-06-17","","","","","","",""', '"50.49","2025-06-17","","","","","51:30:00N","0:15:00W",""'
+            '"12.00","2025-01-15","","","","","","",""', '"12.00","2025-01-15","","","","","51:30:00N","0:15:00W",""'
         )
     )
     path.write_text(text)
@@ -419,7 +419,7 @@ def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
     assert dhc.path["distance"].max() == pytest.approx(dhc.properties["final"].iloc[0])
 
     # Without national coordinates to fall back to, an unusable latitude unit rejects the file
-    path.write_text(text.replace('"575784.00","5807006.00"', '"",""'))
+    path.write_text(text.replace('"150000.00","250000.00"', '"",""'))
     set_loca_reference(path, "LOCA_LLZ", "WGS84")
     conflict = with_units(str(path), tmp_path / "conflict.ags", LOCA_LAT="cm")
     with pytest.raises(AgsParsingError) as error:
@@ -436,7 +436,7 @@ def decimal_loca_path(valid_ags_1a_path: str, tmp_path: Path) -> Path:
         Path(valid_ags_1a_path)
         .read_text()
         .replace('"DMS","DMS","X"', '"4DP","4DP","X"')
-        .replace('"50.49","2025-06-17","","","","","","",""', '"50.49","2025-06-17","","","","","-0.5","1.2","WGS84"')
+        .replace('"12.00","2025-01-15","","","","","","",""', '"12.00","2025-01-15","","","","","-0.5","1.2","WGS84"')
     )
     return path
 
@@ -469,13 +469,13 @@ def test_decimal_angles_without_an_angular_unit_reject_only_holes_that_need_them
     )
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.coordinate_reference_system == 27700
-    assert dhc.properties[["x", "y"]].to_numpy().tolist() == [[575784.0, 5807006.0]]
+    assert dhc.properties[["x", "y"]].to_numpy().tolist() == [[150000.0, 250000.0]]
     (ignored,) = [issue for issue in issues if issue.code == "coordinates_ignored"]
     assert (ignored.severity, ignored.group, ignored.sources) == ("warning", "LOCA", (AgsSource(0, path.name),))
     assert ignored.reason.startswith(f"LOCA_LON has {problem}")
 
     unpositioned = tmp_path / "unpositioned.ags"
-    unpositioned.write_text(path.read_text().replace('"575784.00","5807006.00","OSGB"', '"","",""'))
+    unpositioned.write_text(path.read_text().replace('"150000.00","250000.00","OSGB"', '"","",""'))
     with pytest.raises(AgsParsingError) as error:
         asyncio.run(convert_ags([str(unpositioned)], evo_workspace_metadata=evo_metadata, publish_objects=False))
     (issue,) = error.value.diagnostics
@@ -501,7 +501,7 @@ def test_unit_less_angles_are_kept_as_data_when_projected_coordinates_position_h
     )
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.coordinate_reference_system == crs
-    assert dhc.properties[["x", "y"]].to_numpy().tolist() == [[575784.0, 5807006.0]]
+    assert dhc.properties[["x", "y"]].to_numpy().tolist() == [[150000.0, 250000.0]]
     assert dhc.attributes is not None
     assert dhc.attributes[["LOCA_LON", "LOCA_LAT"]].to_numpy().tolist() == [[1.2, -0.5]]
     assert not {"LOCA_LON", "LOCA_LAT"} & dhc.attributes.attrs["attribute_descriptions"].keys()
@@ -563,7 +563,7 @@ def test_merge_keeps_unit_less_angles_without_a_unit(
     if populated:
         second.write_text(
             second.read_text().replace(
-                '"50.49","2025-06-17","","","","","","",""', '"50.49","2025-06-17","","","","","-0.5","1.2",""'
+                '"12.00","2025-01-15","","","","","","",""', '"12.00","2025-01-15","","","","","-0.5","1.2",""'
             )
         )
     issues: list[AgsDiagnostic] = []
