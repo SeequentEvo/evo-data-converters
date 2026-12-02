@@ -63,7 +63,13 @@ EVO_UNIT_ALIASES: dict[str, str] = {
 # Standard collar columns, the other columns of the collars are kept as attributes
 COLLAR_COLUMNS = ["hole_index", "hole_id", "x", "y", "z", "final_depth"]
 HORN_COLUMNS = ("HORN_TOP", "HORN_BASE", "HORN_INCL", "HORN_ORNT")
-HORN_DTYPES = {"hole_index": "int64", "HORN_TOP": "float64", "HORN_BASE": "float64", "dip": "float64", "azimuth": "float64"}
+HORN_DTYPES = {
+    "hole_index": "int64",
+    "HORN_TOP": "float64",
+    "HORN_BASE": "float64",
+    "dip": "float64",
+    "azimuth": "float64",
+}
 CollarWarning = Callable[[AgsCode, str, str | None], None]
 
 
