@@ -1,5 +1,106 @@
 # Changelog
 
+## evo-data-converters-vtk@v0.4.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-vtk
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-vtk@v0.3.0...evo-data-converters-vtk@v0.4.0
+
+## evo-data-converters-ubc@v0.4.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-ubc
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-ubc@0.3.0...evo-data-converters-ubc@v0.4.0
+
+## evo-data-converters-shp@v0.3.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-shp
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-shp@v0.2.0...evo-data-converters-shp@v0.3.0
+
+## evo-data-converters-resqml@v0.4.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-resqml
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-resqml@v0.3.0...evo-data-converters-resqml@v0.4.0
+
+## evo-data-converters-omf@v0.4.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-omf
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-omf@v0.3.0...evo-data-converters-omf@v0.4.0
+
+## evo-data-converters-obj@v0.3.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-obj
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-obj@v0.2.0...evo-data-converters-obj@v0.3.0
+
+## evo-data-converters-image@v0.3.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-image
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-image@v0.2.1...evo-data-converters-image@v0.3.0
+
+## evo-data-converters-gocad@v0.4.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-gocad
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-gocad@v0.3.0...evo-data-converters-gocad@v0.4.0
+
+## evo-data-converters-duf@v0.6.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-duf
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+* Fix DUF import crash when a .NET DateTime is compared to None/"" by @shivangj-10 in https://github.com/SeequentEvo/evo-data-converters/pull/282
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-duf@v0.5.1...evo-data-converters-duf@v0.6.0
+
+## evo-data-converters-common@v0.5.0
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### evo-data-converters-common
+* Upgrade minimum python by @GriffinBaxterSeequent in https://github.com/SeequentEvo/evo-data-converters/pull/283
+
+
+**Full Changelog**: https://github.com/SeequentEvo/evo-data-converters/compare/evo-data-converters-common@v0.4.1...evo-data-converters-common@v0.5.0
+
 ## evo-data-converters-common@v0.4.1
 <!-- Release notes generated using configuration in .github/release.yml at main -->
 
