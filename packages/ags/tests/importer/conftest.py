@@ -9,7 +9,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import tempfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -22,20 +21,18 @@ from evo.data_converters.common import EvoWorkspaceMetadata
 
 
 @pytest.fixture(scope="session")
-def evo_metadata():
-    cache_root_dir = tempfile.TemporaryDirectory()
+def evo_metadata(tmp_path_factory: pytest.TempPathFactory):
     return EvoWorkspaceMetadata(
         workspace_id="9c86938d-a40f-491a-a3e2-e823ca53c9ae",
-        cache_root=cache_root_dir.name,
+        cache_root=str(tmp_path_factory.mktemp("cache")),
     )
 
 
 @pytest.fixture(scope="session")
-def evo_metadata_with_hub():
-    cache_root_dir = tempfile.TemporaryDirectory()
+def evo_metadata_with_hub(tmp_path_factory: pytest.TempPathFactory):
     return EvoWorkspaceMetadata(
         workspace_id="9c86938d-a40f-491a-a3e2-e823ca53c9ae",
-        cache_root=cache_root_dir.name,
+        cache_root=str(tmp_path_factory.mktemp("cache_with_hub")),
         hub_url="https://test.hub.url",
     )
 

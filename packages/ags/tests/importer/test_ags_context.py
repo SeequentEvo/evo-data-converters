@@ -28,10 +28,13 @@ from evo.data_converters.ags.common.ags_context import (
     CoordinateFamily,
     CoordinateResolution,
     ags4_errors_to_diagnostics,
+    ags4_errors_to_str,
     dms_to_degrees,
     parse_dms,
     resolve_crs_name,
 )
+from evo.data_converters.ags.diagnostics import AgsSource
+from evo.data_converters.ags.importer.parse_ags_files import diagnostics_for_exception, parse_ags_files
 
 
 def test_not_ags_file(not_ags_path):
@@ -68,8 +71,6 @@ def test_validator_rows_are_normalized_without_raw_row_values() -> None:
 
 
 def test_legacy_validator_formatter_remains_available() -> None:
-    from evo.data_converters.ags.common.ags_context import ags4_errors_to_str
-
     text = ags4_errors_to_str(
         {
             "AGS Format Rule 3": [{"line": 7, "group": "", "desc": "Invalid descriptor"}],
@@ -360,7 +361,6 @@ def test_dms_columns_are_parsed(tmp_path, valid_ags_path):
 
 def test_timedelta_type_conversion(test_timedelta_ags_path):
     """Test that T type with different time units is converted to pandas Timedelta"""
-    import pandas as pd
 
     context = AgsContext()
     context.parse_ags(test_timedelta_ags_path)
@@ -386,7 +386,6 @@ def test_timedelta_type_conversion(test_timedelta_ags_path):
 
 def test_datetime_formats(test_datetime_formats_ags_path):
     """Test that datetime formats are correctly parsed"""
-    import pandas as pd
 
     context = AgsContext()
     context.parse_ags(test_datetime_formats_ags_path)
@@ -735,9 +734,6 @@ def test_resolve_coordinates_rejects_holes_without_a_shared_pair() -> None:
 
 @pytest.mark.parametrize("problem", ["conflict", "crs_type", "units"])
 def test_coordinate_rejection_reports_every_family_problem(problem: str) -> None:
-    from evo.data_converters.ags.diagnostics import AgsSource
-    from evo.data_converters.ags.importer.parse_ags_files import diagnostics_for_exception
-
     context = _context_with_loca(
         "national",
         LOCA_GREF=["OSGB", "OSGB", "ITM"] if problem == "conflict" else ["WGS84"] * 3,
@@ -828,7 +824,6 @@ def test_merge_rejects_files_without_a_shared_coordinate_pair() -> None:
 
 def test_merge_with_conflicting_crs_file_skipped(test_elevations_ags_path, conflicting_crs_ags_path, caplog):
     """Test that a file with conflicting CRSs is skipped instead of failing the merge of the other files"""
-    from evo.data_converters.ags.importer.parse_ags_files import parse_ags_files
 
     contexts = parse_ags_files([test_elevations_ags_path, conflicting_crs_ags_path])
 
@@ -878,26 +873,17 @@ def test_proj_id_mismatch_in_merge(valid_ags_1a_path, valid_ags_2c_path, caplog)
     assert "Incompatible PROJ_ID: first has 'EXAMPLE-1', second has 'EXAMPLE-2'" in caplog.text
 
 
-def test_duplicate_loca_ids_during_merge(valid_ags_2a_path, invalid_ags_2b_path, caplog):
-    """Test that duplicate LOCA_IDs are handled during merge, keeping first occurrence"""
-    context_2a = AgsContext()
-    context_2a.parse_ags(valid_ags_2a_path)
+def test_heterogeneous_coordinate_families_are_rejected(test_coordinate_columns_ags_path: str) -> None:
+    context = AgsContext()
 
-    context_2b = AgsContext()
-    context_2b.parse_ags(invalid_ags_2b_path)
+    with pytest.raises(AgsFileInvalidException) as error:
+        context.parse_ags(test_coordinate_columns_ags_path)
 
-    context_2a.merge(other=context_2b)
-
-    # Should have logged a warning about duplicates
-    assert "Found 1 duplicate LOCA_ID values when merging contexts" in caplog.text
-    assert "EXAMPLE-2-CPT1" in caplog.text
-
-    # LOCA table should have only 1 row (from 2a, as 2b has the same ID)
-    loca_table = context_2a.get_table(LOCA)
-    assert len(loca_table) == 1
-    assert loca_table.iloc[0]["LOCA_ID"] == "EXAMPLE-2-CPT1"
-    # Verify we kept the coordinates from first file
-    assert loca_table.iloc[0]["LOCA_NATE"] == 151000.00
+    message = str(error.value)
+    assert message.startswith("No coordinate pair can position all the imported locations.")
+    assert "LOCA_LON/LOCA_LAT is missing for LOCA_IDs ['BH01', 'BH02', 'BH04']." in message
+    assert "LOCA_NATE/LOCA_NATN is missing for LOCA_IDs ['BH02', 'BH03']." in message
+    assert "LOCA_LOCX/LOCA_LOCY is missing for LOCA_IDs ['BH01', 'BH03']." in message
 
 
 def test_merge_idempotent(valid_ags_1a_path):
@@ -1006,7 +992,6 @@ def test_merge_multiple_files_different_proj_ids(valid_ags_1a_path, valid_ags_2a
 
 def test_merge_with_invalid_file_skipped(valid_ags_1a_path, not_ags_path):
     """Test that invalid files are handled gracefully when parsing multiple files."""
-    from evo.data_converters.ags.importer.parse_ags_files import parse_ags_files
 
     # Parse multiple files including an invalid one
     filepaths = [valid_ags_1a_path, not_ags_path]

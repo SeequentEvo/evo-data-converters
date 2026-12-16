@@ -9,7 +9,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import asyncio
 import errno
 import json
 from dataclasses import asdict
@@ -31,11 +30,12 @@ from evo.objects.data import ObjectMetadata
 from evo.objects.typed import DownholeCollectionData, EpsgCode
 
 
-def test_convert_ags_saves_elevation_from_selected_coordinate_family(
+@pytest.mark.asyncio
+async def test_convert_ags_saves_elevation_from_selected_coordinate_family(
     evo_metadata: EvoWorkspaceMetadata, test_elevations_ags_path: str
 ) -> None:
-    result = asyncio.run(
-        convert_ags(filepaths=[test_elevations_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False)
+    result = await convert_ags(
+        filepaths=[test_elevations_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False
     )
 
     assert len(result) == 1
@@ -45,9 +45,10 @@ def test_convert_ags_saves_elevation_from_selected_coordinate_family(
     assert collection.properties["z"].tolist() == [-4.78, 16.48, 0.0, 0.0, 0.0]
 
 
-def test_should_convert_ags_file_without_publish(evo_metadata, valid_ags_1a_path):
-    result = asyncio.run(
-        convert_ags(filepaths=[valid_ags_1a_path], evo_workspace_metadata=evo_metadata, publish_objects=False)
+@pytest.mark.asyncio
+async def test_should_convert_ags_file_without_publish(evo_metadata, valid_ags_1a_path):
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path], evo_workspace_metadata=evo_metadata, publish_objects=False
     )
 
     assert len(result) == 1
@@ -61,7 +62,8 @@ def test_should_convert_ags_file_without_publish(evo_metadata, valid_ags_1a_path
 
 @patch("evo.data_converters.ags.importer.ags_to_evo.create_evo_object_service_and_data_client")
 @patch("evo.data_converters.ags.importer.ags_to_evo.DownholeCollection")
-def test_should_publish_with_hub_url(mock_collection, mock_clients, evo_metadata_with_hub, valid_ags_1a_path):
+@pytest.mark.asyncio
+async def test_should_publish_with_hub_url(mock_collection, mock_clients, evo_metadata_with_hub, valid_ags_1a_path):
     metadata = Mock(spec=ObjectMetadata)
     mock_collection.create = AsyncMock(return_value=SimpleNamespace(metadata=metadata))
     data_client = Mock()
@@ -69,13 +71,11 @@ def test_should_publish_with_hub_url(mock_collection, mock_clients, evo_metadata
     data_client.get_static_context.return_value = context
     mock_clients.return_value = (Mock(), data_client)
 
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path],
-            evo_workspace_metadata=evo_metadata_with_hub,
-            publish_objects=True,
-            upload_path="prefix",
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path],
+        evo_workspace_metadata=evo_metadata_with_hub,
+        publish_objects=True,
+        upload_path="prefix",
     )
 
     assert result == [metadata]
@@ -90,15 +90,14 @@ def test_should_publish_with_hub_url(mock_collection, mock_clients, evo_metadata
     assert data.tags["InputType"] == "AGS"
 
 
-def test_should_add_custom_tags(evo_metadata, valid_ags_1a_path):
+@pytest.mark.asyncio
+async def test_should_add_custom_tags(evo_metadata, valid_ags_1a_path):
     custom_tags = {"CustomTag": "CustomValue", "AnotherTag": "AnotherValue"}
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path],
-            evo_workspace_metadata=evo_metadata,
-            tags=custom_tags,
-            publish_objects=False,
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path],
+        evo_workspace_metadata=evo_metadata,
+        tags=custom_tags,
+        publish_objects=False,
     )
 
     assert len(result) == 1
@@ -108,11 +107,10 @@ def test_should_add_custom_tags(evo_metadata, valid_ags_1a_path):
     assert result[0].tags["InputType"] == "AGS"
 
 
-def test_should_handle_parse_error(
-    evo_metadata: EvoWorkspaceMetadata, not_ags_path: str, caplog: pytest.LogCaptureFixture
-) -> None:
+@pytest.mark.asyncio
+async def test_should_handle_parse_error(evo_metadata: EvoWorkspaceMetadata, not_ags_path: str) -> None:
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(convert_ags(filepaths=[not_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False))
+        await convert_ags(filepaths=[not_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False)
 
     issue = error.value.diagnostics[0]
     assert issue.code == "invalid_file_format"
@@ -121,14 +119,13 @@ def test_should_handle_parse_error(
     assert "valid AGS data descriptor" in issue.reason
 
 
-def test_should_skip_collection_without_locatable_holes(
-    evo_metadata: EvoWorkspaceMetadata, test_no_coordinates_ags_path: str, caplog: pytest.LogCaptureFixture
+@pytest.mark.asyncio
+async def test_should_skip_collection_without_locatable_holes(
+    evo_metadata: EvoWorkspaceMetadata, test_no_coordinates_ags_path: str
 ) -> None:
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(
-            convert_ags(
-                filepaths=[test_no_coordinates_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False
-            )
+        await convert_ags(
+            filepaths=[test_no_coordinates_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False
         )
 
     issue = error.value.diagnostics[0]
@@ -137,31 +134,35 @@ def test_should_skip_collection_without_locatable_holes(
     assert "LOCA_NATE/LOCA_NATN" in issue.reason
 
 
-def test_empty_file_is_not_reported_as_an_empty_input(evo_metadata: EvoWorkspaceMetadata, empty_ags_path: str) -> None:
+@pytest.mark.asyncio
+async def test_empty_file_is_not_reported_as_an_empty_input(
+    evo_metadata: EvoWorkspaceMetadata, empty_ags_path: str
+) -> None:
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(convert_ags(filepaths=[empty_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False))
+        await convert_ags(filepaths=[empty_ags_path], evo_workspace_metadata=evo_metadata, publish_objects=False)
 
     issue = error.value.diagnostics[0]
-    assert issue.code != "no_input_files"
+    assert issue.code == "invalid_file_format"
+    assert issue.rule == "AGS Format Rule 13"
     assert issue.sources == (AgsSource(0, "empty.ags"),)
 
 
 @patch("evo.data_converters.ags.importer.ags_to_evo.create_evo_object_service_and_data_client")
 @patch("evo.data_converters.ags.importer.ags_to_evo.DownholeCollection")
-def test_coordinate_crs_mismatch_is_not_published(
+@pytest.mark.asyncio
+async def test_coordinate_crs_mismatch_is_not_published(
     mock_collection: Mock,
     mock_clients: Mock,
     evo_metadata_with_hub: EvoWorkspaceMetadata,
     valid_ags_1a_path: str,
     tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     filepath = tmp_path / "mismatched_crs.ags"
     filepath.write_text(Path(valid_ags_1a_path).read_text().replace('"OSGB"', '"WGS84"'))
     mock_clients.return_value = (Mock(), Mock())
 
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(convert_ags(filepaths=[str(filepath)], evo_workspace_metadata=evo_metadata_with_hub))
+        await convert_ags(filepaths=[str(filepath)], evo_workspace_metadata=evo_metadata_with_hub)
 
     issue = error.value.diagnostics[0]
     assert issue.code == "invalid_coordinates"
@@ -172,7 +173,8 @@ def test_coordinate_crs_mismatch_is_not_published(
 
 
 @pytest.mark.parametrize("merge_files", [True, False])
-def test_coordinate_crs_mismatch_file_is_skipped(
+@pytest.mark.asyncio
+async def test_coordinate_crs_mismatch_file_is_skipped(
     evo_metadata: EvoWorkspaceMetadata,
     test_elevations_ags_path: str,
     valid_ags_1a_path: str,
@@ -182,33 +184,30 @@ def test_coordinate_crs_mismatch_file_is_skipped(
     filepath = tmp_path / "mismatched_crs.ags"
     filepath.write_text(Path(valid_ags_1a_path).read_text().replace('"OSGB"', '"WGS84"'))
 
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[str(filepath), test_elevations_ags_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=merge_files,
-        )
+    result = await convert_ags(
+        filepaths=[str(filepath), test_elevations_ags_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=merge_files,
     )
 
     assert [collection.name for collection in result] == ["test_elevations"]
 
 
 @pytest.mark.parametrize("merge_files", [True, False])
-def test_conflicting_crs_file_is_skipped(
+@pytest.mark.asyncio
+async def test_conflicting_crs_file_is_skipped(
     evo_metadata: EvoWorkspaceMetadata,
     test_elevations_ags_path: str,
     conflicting_crs_ags_path: str,
     merge_files: bool,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[test_elevations_ags_path, conflicting_crs_ags_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=merge_files,
-        )
+    result = await convert_ags(
+        filepaths=[test_elevations_ags_path, conflicting_crs_ags_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=merge_files,
     )
 
     assert len(result) == 1
@@ -217,7 +216,8 @@ def test_conflicting_crs_file_is_skipped(
 
 
 @pytest.mark.parametrize("merge_files", [True, False])
-def test_unresolved_crs_does_not_inherit_another_holes_crs(
+@pytest.mark.asyncio
+async def test_unresolved_crs_does_not_inherit_another_holes_crs(
     evo_metadata: EvoWorkspaceMetadata,
     test_elevations_ags_path: str,
     tmp_path: Path,
@@ -230,14 +230,12 @@ def test_unresolved_crs_does_not_inherit_another_holes_crs(
     filepath.write_text(text.replace(original, '"BH02","200.00","2000.00","MGA94"'))
     issues: list[AgsDiagnostic] = []
 
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[str(filepath), test_elevations_ags_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=merge_files,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[str(filepath), test_elevations_ags_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=merge_files,
+        diagnostics=issues,
     )
 
     assert [collection.name for collection in result] == ["test_elevations"]
@@ -253,13 +251,14 @@ def test_unresolved_crs_does_not_inherit_another_holes_crs(
         assert detail in error.reason
 
 
-def test_duplicate_loca_id_across_files_raises_warning(evo_metadata, valid_ags_2a_path, invalid_ags_2b_path, caplog):
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_2a_path, invalid_ags_2b_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-        )
+@pytest.mark.asyncio
+async def test_duplicate_loca_id_across_files_raises_warning(
+    evo_metadata, valid_ags_2a_path, invalid_ags_2b_path, caplog
+):
+    result = await convert_ags(
+        filepaths=[valid_ags_2a_path, invalid_ags_2b_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
     )
 
     assert len(result) == 1
@@ -271,22 +270,22 @@ def test_duplicate_loca_id_across_files_raises_warning(evo_metadata, valid_ags_2
         assert message in caplog.text
 
 
-def test_convert_ags_with_multiple_files_from_different_projects(evo_metadata, valid_ags_1a_path, valid_ags_2a_path):
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, valid_ags_2a_path], evo_workspace_metadata=evo_metadata, publish_objects=False
-        )
+@pytest.mark.asyncio
+async def test_convert_ags_with_multiple_files_from_different_projects(
+    evo_metadata, valid_ags_1a_path, valid_ags_2a_path
+):
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, valid_ags_2a_path], evo_workspace_metadata=evo_metadata, publish_objects=False
     )
 
     assert len(result) == 2
     assert all(isinstance(item, DownholeCollectionData) for item in result)
 
 
-def test_convert_ags_with_multiple_files_same_project(evo_metadata, valid_ags_1a_path, valid_ags_1b_path):
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, valid_ags_1b_path], evo_workspace_metadata=evo_metadata, publish_objects=False
-        )
+@pytest.mark.asyncio
+async def test_convert_ags_with_multiple_files_same_project(evo_metadata, valid_ags_1a_path, valid_ags_1b_path):
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, valid_ags_1b_path], evo_workspace_metadata=evo_metadata, publish_objects=False
     )
 
     assert len(result) == 1
@@ -299,14 +298,15 @@ def test_convert_ags_with_multiple_files_same_project(evo_metadata, valid_ags_1a
     assert data.coordinate_reference_system == 27700
 
 
-def test_convert_ags_with_multiple_files_same_project_no_merge(evo_metadata, valid_ags_1a_path, valid_ags_1b_path):
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, valid_ags_1b_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=False,
-        )
+@pytest.mark.asyncio
+async def test_convert_ags_with_multiple_files_same_project_no_merge(
+    evo_metadata, valid_ags_1a_path, valid_ags_1b_path
+):
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, valid_ags_1b_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=False,
     )
 
     assert len(result) == 2
@@ -314,28 +314,26 @@ def test_convert_ags_with_multiple_files_same_project_no_merge(evo_metadata, val
     assert all(item.tags is not None and item.tags["InputType"] == "AGS" for item in result)
 
 
-def test_same_file_twice_without_merge_converts_each_input(
+@pytest.mark.asyncio
+async def test_same_file_twice_without_merge_converts_each_input(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_1a_path: str
 ) -> None:
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, valid_ags_1a_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=False,
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, valid_ags_1a_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=False,
     )
 
     assert [item.name for item in result] == ["valid_ags_1a", "valid_ags_1a"]
 
 
-def test_convert_ags_with_mixed_projects(evo_metadata, valid_ags_1a_path, valid_ags_1b_path, valid_ags_2a_path):
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, valid_ags_1b_path, valid_ags_2a_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-        )
+@pytest.mark.asyncio
+async def test_convert_ags_with_mixed_projects(evo_metadata, valid_ags_1a_path, valid_ags_1b_path, valid_ags_2a_path):
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, valid_ags_1b_path, valid_ags_2a_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
     )
 
     assert len(result) == 2
@@ -343,9 +341,10 @@ def test_convert_ags_with_mixed_projects(evo_metadata, valid_ags_1a_path, valid_
 
 
 @patch("evo.data_converters.ags.importer.ags_to_evo.create_evo_object_service_and_data_client")
-def test_convert_ags_with_empty_file_list(mock_clients, evo_metadata):
+@pytest.mark.asyncio
+async def test_convert_ags_with_empty_file_list(mock_clients, evo_metadata):
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(convert_ags(filepaths=[], evo_workspace_metadata=evo_metadata, publish_objects=False))
+        await convert_ags(filepaths=[], evo_workspace_metadata=evo_metadata, publish_objects=False)
 
     issue = error.value.diagnostics[0]
     assert issue.code == "no_input_files"
@@ -355,21 +354,20 @@ def test_convert_ags_with_empty_file_list(mock_clients, evo_metadata):
 
 
 @pytest.mark.parametrize("merge_files", [True, False])
-def test_partial_success_reports_bad_file_with_original_input_index(
+@pytest.mark.asyncio
+async def test_partial_success_reports_bad_file_with_original_input_index(
     evo_metadata: EvoWorkspaceMetadata,
     valid_ags_1a_path: str,
     not_ags_path: str,
     merge_files: bool,
 ) -> None:
     issues: list[AgsDiagnostic] = []
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, not_ags_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=merge_files,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, not_ags_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=merge_files,
+        diagnostics=issues,
     )
 
     assert len(result) == 1
@@ -381,18 +379,17 @@ def test_partial_success_reports_bad_file_with_original_input_index(
     json.dumps([asdict(issue) for issue in issues])
 
 
-def test_preexisting_diagnostics_are_preserved_on_success(
+@pytest.mark.asyncio
+async def test_preexisting_diagnostics_are_preserved_on_success(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_1a_path: str
 ) -> None:
     existing = AgsDiagnostic("hole_dropped", "warning", (AgsSource(42, "prior.ags"),), "Prior warning", "BH0")
     issues = [existing]
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        diagnostics=issues,
     )
 
     assert len(result) == 1
@@ -400,17 +397,16 @@ def test_preexisting_diagnostics_are_preserved_on_success(
     assert [issue.code for issue in issues[1:]] == ["ground_level_defaulted"]
 
 
-def test_failure_does_not_modify_diagnostics(evo_metadata: EvoWorkspaceMetadata, not_ags_path: str) -> None:
+@pytest.mark.asyncio
+async def test_failure_does_not_modify_diagnostics(evo_metadata: EvoWorkspaceMetadata, not_ags_path: str) -> None:
     existing = AgsDiagnostic("hole_dropped", "warning", (AgsSource(42, "prior.ags"),), "Prior warning", "BH0")
     issues = [existing]
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(
-            convert_ags(
-                filepaths=[not_ags_path],
-                evo_workspace_metadata=evo_metadata,
-                publish_objects=False,
-                diagnostics=issues,
-            )
+        await convert_ags(
+            filepaths=[not_ags_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
+            diagnostics=issues,
         )
 
     assert issues == [existing]
@@ -516,7 +512,8 @@ def test_parsing_error_summary_reserves_space_for_the_reason_with_long_filenames
 
 
 @pytest.mark.parametrize("merge_files", [True, False])
-def test_public_conversion_reports_dropped_hole(
+@pytest.mark.asyncio
+async def test_public_conversion_reports_dropped_hole(
     evo_metadata: EvoWorkspaceMetadata,
     test_elevations_ags_path: str,
     tmp_path: Path,
@@ -528,14 +525,12 @@ def test_public_conversion_reports_dropped_hole(
     filepath.write_text(content)
     issues: list[AgsDiagnostic] = []
 
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[str(filepath)],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=merge_files,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[str(filepath)],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=merge_files,
+        diagnostics=issues,
     )
 
     assert len(result) == 1
@@ -552,7 +547,8 @@ def test_public_conversion_reports_dropped_hole(
     ("grid", "expected_crs", "codes"),
     [("NZTM 2000", EpsgCode(2193), []), ("NOT A GRID", None, ["unresolved_crs"]), ("", None, ["missing_crs"])],
 )
-def test_public_conversion_resolves_grid_names(
+@pytest.mark.asyncio
+async def test_public_conversion_resolves_grid_names(
     evo_metadata: EvoWorkspaceMetadata,
     test_elevations_ags_path: str,
     tmp_path: Path,
@@ -564,13 +560,11 @@ def test_public_conversion_resolves_grid_names(
     filepath.write_text(Path(test_elevations_ags_path).read_text().replace('"OSGB"', f'"{grid}"'))
     issues: list[AgsDiagnostic] = []
 
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[str(filepath)],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[str(filepath)],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        diagnostics=issues,
     )
 
     assert len(result) == 1
@@ -581,17 +575,16 @@ def test_public_conversion_resolves_grid_names(
     assert all(issue.sources == (AgsSource(0, "grid.ags"),) for issue in issues)
 
 
-def test_merge_failure_reports_incoming_file_and_keeps_accepted_collection(
+@pytest.mark.asyncio
+async def test_merge_failure_reports_incoming_file_and_keeps_accepted_collection(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_2a_path: str, invalid_ags_2d_path: str
 ) -> None:
     issues: list[AgsDiagnostic] = []
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_2a_path, invalid_ags_2d_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_2a_path, invalid_ags_2d_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        diagnostics=issues,
     )
 
     assert len(result) == 1
@@ -602,18 +595,17 @@ def test_merge_failure_reports_incoming_file_and_keeps_accepted_collection(
     ]
 
 
-def test_unexpected_merge_error_propagates_unchanged(
+@pytest.mark.asyncio
+async def test_unexpected_merge_error_propagates_unchanged(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_1a_path: str, valid_ags_1b_path: str
 ) -> None:
     sentinel = ValueError("unexpected merge failure")
     with patch.object(AgsContext, "merge", side_effect=sentinel):
         with pytest.raises(ValueError) as error:
-            asyncio.run(
-                convert_ags(
-                    filepaths=[valid_ags_1a_path, valid_ags_1b_path],
-                    evo_workspace_metadata=evo_metadata,
-                    publish_objects=False,
-                )
+            await convert_ags(
+                filepaths=[valid_ags_1a_path, valid_ags_1b_path],
+                evo_workspace_metadata=evo_metadata,
+                publish_objects=False,
             )
 
     assert error.value is sentinel
@@ -621,7 +613,8 @@ def test_unexpected_merge_error_propagates_unchanged(
 
 @patch("evo.data_converters.ags.importer.ags_to_evo.create_evo_object_service_and_data_client")
 @patch("evo.data_converters.ags.importer.ags_to_evo.DownholeCollection")
-def test_partial_publish_publishes_only_surviving_collections(
+@pytest.mark.asyncio
+async def test_partial_publish_publishes_only_surviving_collections(
     mock_collection: Mock,
     mock_clients: Mock,
     evo_metadata_with_hub: EvoWorkspaceMetadata,
@@ -636,12 +629,10 @@ def test_partial_publish_publishes_only_surviving_collections(
     mock_clients.return_value = (Mock(), data_client)
     issues: list[AgsDiagnostic] = []
 
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, not_ags_path],
-            evo_workspace_metadata=evo_metadata_with_hub,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, not_ags_path],
+        evo_workspace_metadata=evo_metadata_with_hub,
+        diagnostics=issues,
     )
 
     assert result == [metadata]
@@ -651,15 +642,16 @@ def test_partial_publish_publishes_only_surviving_collections(
     assert all(issue.sources[0].input_index == 1 for issue in issues[1:])
 
 
-def test_same_basename_failures_remain_distinguishable(evo_metadata: EvoWorkspaceMetadata, tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_same_basename_failures_remain_distinguishable(
+    evo_metadata: EvoWorkspaceMetadata, tmp_path: Path
+) -> None:
     source_paths = [tmp_path / "first" / "missing.ags", tmp_path / "second" / "missing.ags"]
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(
-            convert_ags(
-                filepaths=[str(path) for path in source_paths],
-                evo_workspace_metadata=evo_metadata,
-                publish_objects=False,
-            )
+        await convert_ags(
+            filepaths=[str(path) for path in source_paths],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
         )
 
     assert [(issue.sources[0].input_index, issue.sources[0].filename) for issue in error.value.diagnostics] == [
@@ -671,7 +663,8 @@ def test_same_basename_failures_remain_distinguishable(evo_metadata: EvoWorkspac
 
 @pytest.mark.parametrize("merge_files", [True, False])
 @pytest.mark.parametrize("disappear_after_validation", [True, False])
-def test_disappearing_input_does_not_cancel_surviving_files(
+@pytest.mark.asyncio
+async def test_disappearing_input_does_not_cancel_surviving_files(
     evo_metadata: EvoWorkspaceMetadata,
     valid_ags_1a_path: str,
     valid_ags_2a_path: str,
@@ -694,14 +687,12 @@ def test_disappearing_input_does_not_cancel_surviving_files(
 
     monkeypatch.setattr(AgsContext, "check_ags_file", check_with_removal)
     issues: list[AgsDiagnostic] = []
-    result = asyncio.run(
-        convert_ags(
-            filepaths=[valid_ags_1a_path, str(disappearing), valid_ags_2a_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            merge_files=merge_files,
-            diagnostics=issues,
-        )
+    result = await convert_ags(
+        filepaths=[valid_ags_1a_path, str(disappearing), valid_ags_2a_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        merge_files=merge_files,
+        diagnostics=issues,
     )
 
     assert [collection.name for collection in result] == ["valid_ags_1a", "valid_ags_2a"]
@@ -716,59 +707,56 @@ def test_disappearing_input_does_not_cancel_surviving_files(
     "sentinel",
     [
         FileNotFoundError("missing parser dependency"),
-        FileNotFoundError(errno.ENOENT, "missing parser dependency", "parser-data\\valid_ags_1a.ags"),
+        FileNotFoundError(errno.ENOENT, "missing parser dependency", "parser-data/valid_ags_1a.ags"),
         PermissionError("unreadable input"),
         RuntimeError("unexpected parser failure"),
     ],
     ids=["unnamed-missing-dependency", "missing-dependency", "permission", "unexpected"],
 )
-def test_unrelated_read_errors_propagate_unchanged(
+@pytest.mark.asyncio
+async def test_unrelated_read_errors_propagate_unchanged(
     sentinel: Exception, evo_metadata: EvoWorkspaceMetadata, valid_ags_1a_path: str
 ) -> None:
     existing = _invalid_file(AgsSource(42, "prior.ags"))
     issues = [existing]
     with patch.object(AgsContext, "parse_ags", side_effect=sentinel):
         with pytest.raises(type(sentinel)) as error:
-            asyncio.run(
-                convert_ags(
-                    filepaths=[valid_ags_1a_path],
-                    evo_workspace_metadata=evo_metadata,
-                    publish_objects=False,
-                    diagnostics=issues,
-                )
+            await convert_ags(
+                filepaths=[valid_ags_1a_path],
+                evo_workspace_metadata=evo_metadata,
+                publish_objects=False,
+                diagnostics=issues,
             )
 
     assert error.value is sentinel
     assert issues == [existing]
 
 
-def test_failures_from_parse_and_collection_stages_are_both_reported(
+@pytest.mark.asyncio
+async def test_failures_from_parse_and_collection_stages_are_both_reported(
     evo_metadata: EvoWorkspaceMetadata, not_ags_path: str, test_no_coordinates_ags_path: str
 ) -> None:
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(
-            convert_ags(
-                filepaths=[not_ags_path, test_no_coordinates_ags_path],
-                evo_workspace_metadata=evo_metadata,
-                publish_objects=False,
-                merge_files=False,
-            )
+        await convert_ags(
+            filepaths=[not_ags_path, test_no_coordinates_ags_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
+            merge_files=False,
         )
 
     assert {issue.code for issue in error.value.diagnostics} == {"invalid_file_format", "invalid_coordinates"}
     assert {source.input_index for issue in error.value.diagnostics for source in issue.sources} == {0, 1}
 
 
-def test_merged_collection_failure_names_all_accepted_inputs(
+@pytest.mark.asyncio
+async def test_merged_collection_failure_names_all_accepted_inputs(
     evo_metadata: EvoWorkspaceMetadata, test_no_coordinates_ags_path: str
 ) -> None:
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(
-            convert_ags(
-                filepaths=[test_no_coordinates_ags_path, test_no_coordinates_ags_path],
-                evo_workspace_metadata=evo_metadata,
-                publish_objects=False,
-            )
+        await convert_ags(
+            filepaths=[test_no_coordinates_ags_path, test_no_coordinates_ags_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
         )
 
     assert len(error.value.diagnostics) == 1
@@ -777,18 +765,17 @@ def test_merged_collection_failure_names_all_accepted_inputs(
     assert issue.sources == (AgsSource(0, "test_no_coordinates.ags"), AgsSource(1, "test_no_coordinates.ags"))
 
 
-def test_raw_ags4_error_does_not_cancel_later_files(
+@pytest.mark.asyncio
+async def test_raw_ags4_error_does_not_cancel_later_files(
     evo_metadata: EvoWorkspaceMetadata, not_ags_path: str, valid_ags_1a_path: str
 ) -> None:
     with patch.object(AgsContext, "check_ags_file", side_effect=[AGS4Error("validator error"), None]):
         issues: list[AgsDiagnostic] = []
-        result = asyncio.run(
-            convert_ags(
-                filepaths=[not_ags_path, valid_ags_1a_path],
-                evo_workspace_metadata=evo_metadata,
-                publish_objects=False,
-                diagnostics=issues,
-            )
+        result = await convert_ags(
+            filepaths=[not_ags_path, valid_ags_1a_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
+            diagnostics=issues,
         )
 
     assert len(result) == 1
@@ -800,16 +787,15 @@ def test_raw_ags4_error_does_not_cancel_later_files(
 
 @patch("evo.data_converters.ags.importer.ags_to_evo.create_from_parsed_ags")
 @patch("evo.data_converters.ags.importer.ags_to_evo.parse_ags_files", return_value=[])
-def test_empty_lower_layer_result_uses_no_collections_fallback(
+@pytest.mark.asyncio
+async def test_empty_lower_layer_result_uses_no_collections_fallback(
     mock_parse: Mock, mock_convert: Mock, evo_metadata: EvoWorkspaceMetadata, valid_ags_1a_path: str
 ) -> None:
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(
-            convert_ags(
-                filepaths=[valid_ags_1a_path],
-                evo_workspace_metadata=evo_metadata,
-                publish_objects=False,
-            )
+        await convert_ags(
+            filepaths=[valid_ags_1a_path],
+            evo_workspace_metadata=evo_metadata,
+            publish_objects=False,
         )
 
     assert error.value.diagnostics[0].code == "no_collections"
@@ -819,7 +805,8 @@ def test_empty_lower_layer_result_uses_no_collections_fallback(
 
 
 @patch("evo.data_converters.ags.importer.ags_to_evo.publish_downhole_collections", new_callable=AsyncMock)
-def test_publish_failure_does_not_modify_diagnostics(
+@pytest.mark.asyncio
+async def test_publish_failure_does_not_modify_diagnostics(
     mock_publish: AsyncMock,
     evo_metadata_with_hub: EvoWorkspaceMetadata,
     valid_ags_1a_path: str,
@@ -836,12 +823,10 @@ def test_publish_failure_does_not_modify_diagnostics(
     mock_publish.side_effect = fail_publication
 
     with pytest.raises(RuntimeError) as error:
-        asyncio.run(
-            convert_ags(
-                filepaths=[valid_ags_1a_path, not_ags_path],
-                evo_workspace_metadata=evo_metadata_with_hub,
-                diagnostics=issues,
-            )
+        await convert_ags(
+            filepaths=[valid_ags_1a_path, not_ags_path],
+            evo_workspace_metadata=evo_metadata_with_hub,
+            diagnostics=issues,
         )
 
     assert error.value is publish_error
@@ -850,16 +835,18 @@ def test_publish_failure_does_not_modify_diagnostics(
 
 
 @patch("evo.data_converters.ags.importer.ags_to_evo.create_evo_object_service_and_data_client")
-def test_publish_requires_hub_url(mock_clients, evo_metadata, valid_ags_1a_path):
+@pytest.mark.asyncio
+async def test_publish_requires_hub_url(mock_clients, evo_metadata, valid_ags_1a_path):
     mock_clients.return_value = (Mock(), Mock())
     with pytest.raises(ConflictingConnectionDetailsError, match="without hub_url"):
-        asyncio.run(convert_ags(filepaths=[valid_ags_1a_path], evo_workspace_metadata=evo_metadata))
+        await convert_ags(filepaths=[valid_ags_1a_path], evo_workspace_metadata=evo_metadata)
     mock_clients.assert_called_once()
 
 
 @pytest.mark.parametrize("overwrite, method", [(False, "create"), (True, "create_or_replace")])
 @patch("evo.data_converters.ags.importer.ags_to_evo.DownholeCollection")
-def test_publish_downhole_collections(mock_collection, overwrite, method, mock_ags_context):
+@pytest.mark.asyncio
+async def test_publish_downhole_collections(mock_collection, overwrite, method, mock_ags_context):
     mock_ags_context.filename = "test_file"
     data = create_from_parsed_ags(mock_ags_context)
     context = Mock()
@@ -872,9 +859,7 @@ def test_publish_downhole_collections(mock_collection, overwrite, method, mock_a
     publish = AsyncMock(return_value=SimpleNamespace(metadata=metadata))
     setattr(mock_collection, method, publish)
 
-    result = asyncio.run(
-        publish_downhole_collections([data, data], context, "prefix", overwrite_existing_objects=overwrite)
-    )
+    result = await publish_downhole_collections([data, data], context, "prefix", overwrite_existing_objects=overwrite)
 
     assert result == [metadata, metadata]
     assert publish.await_count == 2

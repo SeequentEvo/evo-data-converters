@@ -854,18 +854,6 @@ class TestCoordinateColumnHandling:
         assert result.properties[["x", "y", "z"]].values.tolist() == [[174.8, -41.3, 12.5]]
         assert "coordinate columns cannot be verified" in caplog.text
 
-    def test_heterogeneous_coordinate_families_are_rejected(self, test_coordinate_columns_ags_path: str) -> None:
-        context = AgsContext()
-
-        with pytest.raises(AgsFileInvalidException) as error:
-            context.parse_ags(test_coordinate_columns_ags_path)
-
-        message = str(error.value)
-        assert message.startswith("No coordinate pair can position all the imported locations.")
-        assert "LOCA_LON/LOCA_LAT is missing for LOCA_IDs ['BH01', 'BH02', 'BH04']." in message
-        assert "LOCA_NATE/LOCA_NATN is missing for LOCA_IDs ['BH02', 'BH03']." in message
-        assert "LOCA_LOCX/LOCA_LOCY is missing for LOCA_IDs ['BH01', 'BH03']." in message
-
     @pytest.mark.parametrize(
         ("reference", "ground_level", "local_z", "expected"),
         [

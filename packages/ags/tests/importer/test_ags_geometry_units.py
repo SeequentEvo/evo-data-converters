@@ -9,7 +9,6 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 
-import asyncio
 import csv
 from math import degrees
 from pathlib import Path
@@ -132,7 +131,8 @@ def test_local_xyz_uses_each_columns_unit_without_mutating_the_source(
     assert ctx.get_table("LOCA")["LOCA_LOCZ"].dropna().tolist() == [10.0, 15.0]
 
 
-def test_collections_keep_source_units_while_path_and_final_depths_use_the_crs_unit(
+@pytest.mark.asyncio
+async def test_collections_keep_source_units_while_path_and_final_depths_use_the_crs_unit(
     evo_metadata: EvoWorkspaceMetadata, multiple_pushes_ags_path: str, tmp_path: Path
 ) -> None:
     path = with_units(
@@ -154,7 +154,7 @@ def test_collections_keep_source_units_while_path_and_final_depths_use_the_crs_u
             '"DATA","CPT-14","10.00","2.00","135","45"\n'
         )
     list_units(path, "deg")
-    (dhc,) = asyncio.run(convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+    (dhc,) = await convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.distance_unit == "m"
     assert dhc.properties[["x", "y"]].values.tolist() == [[1.0, 1.0], [2.0, 2.0]]
@@ -193,7 +193,8 @@ def append_horn(filepath: Path, angle_unit: str, *rows: str) -> Path:
     return filepath
 
 
-def test_horn_in_radians_orients_cpt_and_geol_only_holes(
+@pytest.mark.asyncio
+async def test_horn_in_radians_orients_cpt_and_geol_only_holes(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_with_geol_path: str, tmp_path: Path
 ) -> None:
     path = tmp_path / "horn.ags"
@@ -205,7 +206,7 @@ def test_horn_in_radians_orients_cpt_and_geol_only_holes(
         '"DATA","BH03","0.00","10.00","3.00","0.50"',
     )
 
-    (dhc,) = asyncio.run(convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+    (dhc,) = await convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False)
 
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.properties["hole_id"].tolist() == ["BH01", "BH02", "BH03"]
@@ -221,20 +222,19 @@ def test_horn_in_radians_orients_cpt_and_geol_only_holes(
 
 
 @pytest.mark.parametrize("unit", ["", "s"])
-def test_horn_angles_without_an_angular_unit_reject_only_their_source(
+@pytest.mark.asyncio
+async def test_horn_angles_without_an_angular_unit_reject_only_their_source(
     evo_metadata: EvoWorkspaceMetadata, multiple_pushes_ags_path: str, tmp_path: Path, unit: str
 ) -> None:
     bad = tmp_path / "bad.ags"
     bad.write_text(Path(multiple_pushes_ags_path).read_text())
     append_horn(bad, unit, '"DATA","CPT-14","0.00","0.02","1.00","1.00"')
     issues: list[AgsDiagnostic] = []
-    (dhc,) = asyncio.run(
-        convert_ags(
-            [str(bad), multiple_pushes_ags_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            diagnostics=issues,
-        )
+    (dhc,) = await convert_ags(
+        [str(bad), multiple_pushes_ags_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        diagnostics=issues,
     )
     assert dhc.name == "multiple_pushes"
     (issue,) = issues
@@ -244,12 +244,13 @@ def test_horn_angles_without_an_angular_unit_reject_only_their_source(
     assert (repr(unit) if unit else "no unit") in issue.reason
 
 
-def test_centimetre_collars_and_metre_readings_keep_their_units(
+@pytest.mark.asyncio
+async def test_centimetre_collars_and_metre_readings_keep_their_units(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_1b_path: str, tmp_path: Path
 ) -> None:
     cm = with_units(valid_ags_1b_path, tmp_path / "cm.ags", LOCA_NATE="cm", LOCA_NATN="cm", LOCA_GL="cm")
     cm.write_text(cm.read_text().replace('"150000.00","250000.00","OSGB",""', '"569311","5784327","","-478"'))
-    (dhc,) = asyncio.run(convert_ags([str(cm)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+    (dhc,) = await convert_ags([str(cm)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.distance_unit == "cm"
     assert dhc.properties[["x", "y", "z"]].to_numpy().tolist() == [[569311, 5784327, -478]]
@@ -262,7 +263,8 @@ def test_centimetre_collars_and_metre_readings_keep_their_units(
 
 
 @pytest.mark.parametrize(("group", "column"), [("LOCA", "LOCA_NATE"), ("SCPT", "SCPT_DPTH")])
-def test_merge_rejects_different_source_units_even_if_convertible(
+@pytest.mark.asyncio
+async def test_merge_rejects_different_source_units_even_if_convertible(
     evo_metadata: EvoWorkspaceMetadata,
     valid_ags_1a_path: str,
     valid_ags_1b_path: str,
@@ -273,9 +275,7 @@ def test_merge_rejects_different_source_units_even_if_convertible(
     cm = with_units(valid_ags_1b_path, tmp_path / "cm.ags", **{column: "cm"})
     inputs = [valid_ags_1a_path, str(cm)]
     issues: list[AgsDiagnostic] = []
-    (first,) = asyncio.run(
-        convert_ags(inputs, evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues)
-    )
+    (first,) = await convert_ags(inputs, evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues)
     assert isinstance(first, DownholeCollectionData)
     assert first.properties["hole_id"].tolist() == ["EXAMPLE-1-CPT1"]
     defaulted, issue = issues
@@ -292,13 +292,12 @@ def test_merge_rejects_different_source_units_even_if_convertible(
     )
     assert column in issue.reason and "'m'" in issue.reason and "'cm'" in issue.reason
 
-    separate = asyncio.run(
-        convert_ags(inputs, evo_workspace_metadata=evo_metadata, publish_objects=False, merge_files=False)
-    )
+    separate = await convert_ags(inputs, evo_workspace_metadata=evo_metadata, publish_objects=False, merge_files=False)
     assert [obj.name for obj in separate] == ["valid_ags_1a", "cm"]
 
 
-def test_matching_source_units_can_merge_without_a_conversion_factor(
+@pytest.mark.asyncio
+async def test_matching_source_units_can_merge_without_a_conversion_factor(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_1a_path: str, valid_ags_1b_path: str, tmp_path: Path
 ) -> None:
     unit = "ft[Br65]"
@@ -308,7 +307,7 @@ def test_matching_source_units_can_merge_without_a_conversion_factor(
         path.write_text(path.read_text().replace('"OSGB"', '""'))
         inputs.append(str(path))
 
-    (dhc,) = asyncio.run(convert_ags(inputs, evo_workspace_metadata=evo_metadata, publish_objects=False))
+    (dhc,) = await convert_ags(inputs, evo_workspace_metadata=evo_metadata, publish_objects=False)
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.distance_unit == dhc.collections[0].unit == unit
     assert dhc.properties["hole_id"].tolist() == ["EXAMPLE-1-CPT1", "EXAMPLE-1-CPT2"]
@@ -317,7 +316,7 @@ def test_matching_source_units_can_merge_without_a_conversion_factor(
 
     mixed = with_units(inputs[0], tmp_path / "mixed.ags", SCPT_DPTH="m")
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(convert_ags([str(mixed)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+        await convert_ags([str(mixed)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     (issue,) = error.value.diagnostics
     assert (issue.code, issue.group, issue.sources) == ("invalid_coordinates", "SCPT", (AgsSource(0, mixed.name),))
     assert "SCPT_DPTH" in issue.reason and unit in issue.reason
@@ -326,7 +325,8 @@ def test_matching_source_units_can_merge_without_a_conversion_factor(
 @pytest.mark.parametrize(
     ("group", "column", "unit"), [("LOCA", "LOCA_NATE", "dega"), ("SCPT", "SCPT_DPTH", ""), ("GEOL", "GEOL_BASE", "s")]
 )
-def test_unusable_linear_unit_rejects_only_its_source(
+@pytest.mark.asyncio
+async def test_unusable_linear_unit_rejects_only_its_source(
     evo_metadata: EvoWorkspaceMetadata,
     multiple_pushes_ags_path: str,
     tmp_path: Path,
@@ -336,13 +336,11 @@ def test_unusable_linear_unit_rejects_only_its_source(
 ) -> None:
     bad = with_units(multiple_pushes_ags_path, tmp_path / "bad.ags", **{column: unit})
     issues: list[AgsDiagnostic] = []
-    (dhc,) = asyncio.run(
-        convert_ags(
-            [str(bad), multiple_pushes_ags_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            diagnostics=issues,
-        )
+    (dhc,) = await convert_ags(
+        [str(bad), multiple_pushes_ags_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        diagnostics=issues,
     )
     assert dhc.name == "multiple_pushes"
     (issue,) = issues
@@ -359,7 +357,8 @@ def test_unusable_linear_unit_rejects_only_its_source(
         ("UNIT group", "Add a UNIT group that lists every unit used in the file."),
     ],
 )
-def test_units_missing_from_the_unit_group_reject_only_their_source(
+@pytest.mark.asyncio
+async def test_units_missing_from_the_unit_group_reject_only_their_source(
     evo_metadata: EvoWorkspaceMetadata, multiple_pushes_ags_path: str, tmp_path: Path, remove: str, reason: str
 ) -> None:
     # AGS Format Rule 15: no unit is assumed, so a file that does not list its units is not imported.
@@ -373,13 +372,11 @@ def test_units_missing_from_the_unit_group_reject_only_their_source(
     bad.write_text(text)
 
     issues: list[AgsDiagnostic] = []
-    (dhc,) = asyncio.run(
-        convert_ags(
-            [str(bad), multiple_pushes_ags_path],
-            evo_workspace_metadata=evo_metadata,
-            publish_objects=False,
-            diagnostics=issues,
-        )
+    (dhc,) = await convert_ags(
+        [str(bad), multiple_pushes_ags_path],
+        evo_workspace_metadata=evo_metadata,
+        publish_objects=False,
+        diagnostics=issues,
     )
     assert dhc.name == "multiple_pushes"
     assert issues
@@ -389,7 +386,8 @@ def test_units_missing_from_the_unit_group_reject_only_their_source(
     assert all(issue.sources == (AgsSource(0, bad.name),) for issue in issues)
 
 
-def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
+@pytest.mark.asyncio
+async def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
     evo_metadata: EvoWorkspaceMetadata, valid_ags_1a_path: str, tmp_path: Path
 ) -> None:
     path = tmp_path / "angular.ags"
@@ -401,7 +399,7 @@ def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
         )
     )
     path.write_text(text)
-    (dhc,) = asyncio.run(convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+    (dhc,) = await convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.attributes is not None
     assert dhc.attributes[["LOCA_LON", "LOCA_LAT"]].to_numpy().tolist() == [[-0.25, 51.5]]
@@ -410,7 +408,7 @@ def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
     # Under a geographic CRS, longitude and latitude stay in degrees; only the depths share one linear unit.
     geographic = with_units(str(path), tmp_path / "geographic.ags", SCPT_DPTH="cm")
     set_loca_reference(geographic, "LOCA_LLZ", "WGS84")
-    (dhc,) = asyncio.run(convert_ags([str(geographic)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+    (dhc,) = await convert_ags([str(geographic)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.coordinate_reference_system == 4326
     assert dhc.distance_unit == "cm"
@@ -423,7 +421,7 @@ def test_dms_is_an_attribute_and_positions_holes_under_a_geographic_crs(
     set_loca_reference(path, "LOCA_LLZ", "WGS84")
     conflict = with_units(str(path), tmp_path / "conflict.ags", LOCA_LAT="cm")
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(convert_ags([str(conflict)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+        await convert_ags([str(conflict)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     (issue,) = error.value.diagnostics
     assert (issue.code, issue.group, issue.sources) == ("invalid_coordinates", "LOCA", (AgsSource(0, conflict.name),))
     assert "LOCA_LAT" in issue.reason and "'cm'" in issue.reason
@@ -442,11 +440,12 @@ def decimal_loca_path(valid_ags_1a_path: str, tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(("lon_unit", "lat_unit"), [("rad", "rad"), ("deg", "rad"), ("rad", "dega")])
-def test_decimal_angles_scale_only_collar_geometry(
+@pytest.mark.asyncio
+async def test_decimal_angles_scale_only_collar_geometry(
     decimal_loca_path: Path, evo_metadata: EvoWorkspaceMetadata, tmp_path: Path, lon_unit: str, lat_unit: str
 ) -> None:
     path = with_units(str(decimal_loca_path), tmp_path / "angles.ags", LOCA_LON=lon_unit, LOCA_LAT=lat_unit)
-    (dhc,) = asyncio.run(convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+    (dhc,) = await convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.coordinate_reference_system == 4326
     assert dhc.properties[["x", "y"]].to_numpy()[0].tolist() == pytest.approx(
@@ -459,13 +458,14 @@ def test_decimal_angles_scale_only_collar_geometry(
 
 
 @pytest.mark.parametrize(("unit", "problem"), [("", "no unit"), ("m", "unsupported unit 'm'")])
-def test_decimal_angles_without_an_angular_unit_reject_only_holes_that_need_them(
+@pytest.mark.asyncio
+async def test_decimal_angles_without_an_angular_unit_reject_only_holes_that_need_them(
     decimal_loca_path: Path, evo_metadata: EvoWorkspaceMetadata, tmp_path: Path, unit: str, problem: str
 ) -> None:
     path = with_units(str(decimal_loca_path), tmp_path / "bad.ags", LOCA_LON=unit, LOCA_LAT="rad")
     issues: list[AgsDiagnostic] = []
-    (dhc,) = asyncio.run(
-        convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues)
+    (dhc,) = await convert_ags(
+        [str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues
     )
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.coordinate_reference_system == 27700
@@ -477,7 +477,7 @@ def test_decimal_angles_without_an_angular_unit_reject_only_holes_that_need_them
     unpositioned = tmp_path / "unpositioned.ags"
     unpositioned.write_text(path.read_text().replace('"150000.00","250000.00","OSGB"', '"","",""'))
     with pytest.raises(AgsParsingError) as error:
-        asyncio.run(convert_ags([str(unpositioned)], evo_workspace_metadata=evo_metadata, publish_objects=False))
+        await convert_ags([str(unpositioned)], evo_workspace_metadata=evo_metadata, publish_objects=False)
     (issue,) = error.value.diagnostics
     assert (issue.code, issue.group, issue.sources) == (
         "invalid_coordinates",
@@ -490,14 +490,15 @@ def test_decimal_angles_without_an_angular_unit_reject_only_holes_that_need_them
 
 
 @pytest.mark.parametrize(("gref", "crs"), [("EPSG:32631", 32631), ("", None)])
-def test_unit_less_angles_are_kept_as_data_when_projected_coordinates_position_holes(
+@pytest.mark.asyncio
+async def test_unit_less_angles_are_kept_as_data_when_projected_coordinates_position_holes(
     decimal_loca_path: Path, evo_metadata: EvoWorkspaceMetadata, tmp_path: Path, gref: str, crs: int | None
 ) -> None:
     path = tmp_path / "projected.ags"
     path.write_text(decimal_loca_path.read_text().replace('"OSGB"', f'"{gref}"').replace('"WGS84"', '""'))
     issues: list[AgsDiagnostic] = []
-    (dhc,) = asyncio.run(
-        convert_ags([str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues)
+    (dhc,) = await convert_ags(
+        [str(path)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues
     )
     assert isinstance(dhc, DownholeCollectionData)
     assert dhc.coordinate_reference_system == crs
@@ -512,9 +513,7 @@ def test_unit_less_angles_are_kept_as_data_when_projected_coordinates_position_h
     # The same angles with a unit import unchanged and without a warning
     declared = with_units(str(path), tmp_path / "declared.ags", LOCA_LON="deg", LOCA_LAT="deg")
     issues.clear()
-    asyncio.run(
-        convert_ags([str(declared)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues)
-    )
+    await convert_ags([str(declared)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues)
     assert "coordinates_ignored" not in {issue.code for issue in issues}
 
 
@@ -548,7 +547,8 @@ def test_unusable_elevation_rejects_only_when_the_selected_coordinates_use_it(
 
 
 @pytest.mark.parametrize("populated", [True, False])
-def test_merge_keeps_unit_less_angles_without_a_unit(
+@pytest.mark.asyncio
+async def test_merge_keeps_unit_less_angles_without_a_unit(
     decimal_loca_path: Path,
     valid_ags_1b_path: str,
     evo_metadata: EvoWorkspaceMetadata,
@@ -567,10 +567,8 @@ def test_merge_keeps_unit_less_angles_without_a_unit(
             )
         )
     issues: list[AgsDiagnostic] = []
-    results = asyncio.run(
-        convert_ags(
-            [str(first), str(second)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues
-        )
+    results = await convert_ags(
+        [str(first), str(second)], evo_workspace_metadata=evo_metadata, publish_objects=False, diagnostics=issues
     )
     if not populated:
         (dhc,) = results
