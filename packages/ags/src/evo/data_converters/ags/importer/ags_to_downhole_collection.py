@@ -857,12 +857,8 @@ def report_missing_crs(
 def measured_depth_unit(units: dict[str, dict[str, str]]) -> str:
     """Return the unit of the first measured depths, else of LOCA_GL, else metres."""
     for group in AgsContext.MEASUREMENT_GROUPS:
-        if group in AgsContext.DISTANCE_COLUMNS:
-            columns: tuple[str, ...] = (AgsContext.DISTANCE_COLUMNS[group],)
-        else:
-            columns = AgsContext.INTERVAL_COLUMNS[group]
         group_units = units.get(group, {})
-        unit = next((group_units[column] for column in columns if column in group_units), None)
+        unit = next((group_units[column] for column in AgsContext.LINEAR_COLUMNS[group] if column in group_units), None)
         if unit is not None:
             return unit
     return units.get(LOCA, {}).get(COORDINATE_COLUMNS["geographic"].elevation, "m")
