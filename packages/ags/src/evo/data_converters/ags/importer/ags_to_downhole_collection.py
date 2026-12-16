@@ -259,10 +259,7 @@ def prepare_measurements(
         logger.warning(f"Skipping AGS group {group}, it has no {quoted_list(missing_columns)} column")
         return None
 
-    keys = ["LOCA_ID", "SCPG_TESN"] if "SCPG_TESN" in table.columns else ["LOCA_ID"]
-    # pandas matches missing keys to each other, so collars without a key value would match rows without one
-    lookup = collars_df[[*keys, "hole_index"]].dropna(subset=keys).drop_duplicates(subset=keys, keep="first")
-    measurements = table.merge(lookup, on=keys, how="left")
+    measurements = table.assign(hole_index=collar_hole_index(table, collars_df))
 
     unmatched = measurements["hole_index"].isna()
     if unmatched.any():
@@ -282,6 +279,27 @@ def prepare_measurements(
         .sort_values(["hole_index", first_depth_column])
         .reset_index(drop=True)
     )
+
+
+def collar_hole_index(table: pd.DataFrame, collars_df: pd.DataFrame) -> np.ndarray:
+    """Find the hole_index of the collar of each row of a measurement table.
+
+    Tables with SCPG_TESN are matched on LOCA_ID and SCPG_TESN, others on LOCA_ID only. Rows with a missing key never
+    match, as pandas would otherwise match them to collars with a missing key, such as GEOL-only ones.
+
+    :param table: The measurement table of an AGS group.
+    :param collars_df: The collars, with their LOCA_ID, SCPG_TESN and hole_index.
+    :return: The float hole_index of each row, in the order of the table, NaN for the rows without a matching collar.
+    """
+    keys = ["LOCA_ID", "SCPG_TESN"] if "SCPG_TESN" in table.columns else ["LOCA_ID"]
+    hole_index = np.full(len(table), np.nan)
+    if not set(keys).issubset(collars_df.columns):
+        return hole_index
+    lookup = collars_df[[*keys, "hole_index"]].dropna(subset=keys).drop_duplicates(subset=keys, keep="first")
+    keyed = table[keys].notna().all(axis=1).to_numpy()
+    # A left merge on unique lookup keys keeps the rows and order of the table
+    hole_index[keyed] = table.loc[keyed, keys].merge(lookup, on=keys, how="left")["hole_index"].to_numpy(dtype=float)
+    return hole_index
 
 
 def collection_table(
@@ -700,27 +718,26 @@ def depths_in_unit(
 
 
 def final_depths(
-    scpg_df: pd.DataFrame, tables: dict[str, pd.DataFrame], units: dict[str, dict[str, str]], distance_unit: str
+    collars_df: pd.DataFrame, tables: dict[str, pd.DataFrame], units: dict[str, dict[str, str]], distance_unit: str
 ) -> pd.Series:
-    """Find the final depth of each location.
+    """Find the final depth of each collar.
 
-    :param scpg_df: The SCPG rows of the imported pushes, from select_first_pushes.
+    The rows are linked to the collars as in prepare_measurements, see collar_hole_index, so only the depths of the
+    rows that are imported count.
+
+    :param collars_df: The collars, with their LOCA_ID, SCPG_TESN and hole_index.
     :param tables: The measurement tables, keyed by AGS group.
-    :return: The deepest SCPT_DPTH of the imported push or GEOL_BASE, in the collar unit, indexed by LOCA_ID.
+    :param units: The source units of the geometry columns, keyed by group and column.
+    :param distance_unit: The unit of the final depths.
+    :return: The deepest SCPT_DPTH of the imported push or GEOL_BASE, in the distance unit, indexed by hole_index.
     """
-    keys = ["LOCA_ID", "SCPG_TESN"]
     depths: list[pd.Series] = []
-
-    scpt_df = tables.get(SCPT, pd.DataFrame())
-    if set(keys).issubset(scpg_df.columns) and {*keys, "SCPT_DPTH"}.issubset(scpt_df.columns):
-        imported_scpt = scpt_df[[*keys, "SCPT_DPTH"]].merge(scpg_df[keys].drop_duplicates(), on=keys)
-        deepest = pd.to_numeric(imported_scpt["SCPT_DPTH"], errors="coerce").groupby(imported_scpt["LOCA_ID"]).max()
-        depths.append(scale_lengths(deepest, "SCPT_DPTH", units[SCPT], distance_unit))
-
-    geol_df = tables.get(GEOL, pd.DataFrame())
-    if {"LOCA_ID", "GEOL_BASE"}.issubset(geol_df.columns):
-        deepest = pd.to_numeric(geol_df["GEOL_BASE"], errors="coerce").groupby(geol_df["LOCA_ID"]).max()
-        depths.append(scale_lengths(deepest, "GEOL_BASE", units[GEOL], distance_unit))
+    for group, column in ((SCPT, "SCPT_DPTH"), (GEOL, "GEOL_BASE")):
+        table = tables.get(group, pd.DataFrame())
+        if not {"LOCA_ID", column}.issubset(table.columns):
+            continue
+        deepest = pd.to_numeric(table[column], errors="coerce").groupby(collar_hole_index(table, collars_df)).max()
+        depths.append(scale_lengths(deepest, column, units[group], distance_unit))
 
     if not depths:
         return pd.Series(dtype="float64")
@@ -799,8 +816,8 @@ def build_collars(
         collars_df["y"] = scale_lengths(collars_df["y"], y_col, loca_units, distance_unit)
     assign_elevations(collars_df, family, loca_units, distance_unit, record_warning)
     assign_vertical_datum(collars_df, family)
-    depths = final_depths(scpg_df, tables, units, distance_unit)
-    collars_df["final_depth"] = collars_df["LOCA_ID"].map(depths).astype("float64")
+    depths = final_depths(collars_df, tables, units, distance_unit)
+    collars_df["final_depth"] = collars_df["hole_index"].map(depths).astype("float64")
 
     key_cols = ["LOCA_ID", "SCPG_TESN"]
     other_cols = collars_df.columns.difference(COLLAR_COLUMNS + key_cols, sort=False).tolist()
