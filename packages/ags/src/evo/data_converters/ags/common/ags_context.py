@@ -437,6 +437,8 @@ class AgsContext:
     }
     # Angles that orient the hole paths, in degrees or radians
     ANGULAR_COLUMNS: dict[str, tuple[str, ...]] = {HORN: ("HORN_INCL", "HORN_ORNT")}
+    # Groups read to build the downhole collection: collars, measurements and hole orientation
+    GEOMETRY_GROUPS: tuple[str, ...] = (LOCA, *MEASUREMENT_GROUPS, HORN)
     # LOCA columns that can position locations, used only when they have a usable unit
     GEOMETRY_COLUMNS: tuple[str, ...] = (*LINEAR_COLUMNS[LOCA], *COORDINATE_COLUMNS["geographic"].pair)
 

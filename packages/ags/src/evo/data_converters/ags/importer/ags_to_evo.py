@@ -164,7 +164,8 @@ async def publish_downhole_collections(
 ) -> list[ObjectMetadata]:
     """Publishes Downhole Collections to Evo, one object per collection.
 
-    Objects are published to "<path_prefix>/<name>.json", with a numeric suffix added to make duplicate names unique.
+    Objects are published to "<path_prefix>/<name>.json". generate_paths adds a numeric suffix to make duplicate names
+    unique.
 
     :param downhole_collections: The data of the Downhole Collections to publish.
     :param context: The Evo context to publish with.

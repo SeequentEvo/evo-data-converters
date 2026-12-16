@@ -72,7 +72,7 @@ HORN_DTYPES = {
     "dip": "float64",
     "azimuth": "float64",
 }
-CollarWarning = Callable[[AgsCode, str, str | None], None]
+OnCollarWarning = Callable[[AgsCode, str, str | None], None]
 
 
 def create_from_parsed_ags(
@@ -106,10 +106,10 @@ def create_from_parsed_ags(
 
     resolution = ags_context.resolve_coordinates()
     scpg_df, skipped_pushes = select_first_pushes(ags_context.get_table(SCPG))
-    source = {group: ags_context.get_table(group) for group in AgsContext.LINEAR_COLUMNS}
+    source = {group: ags_context.get_table(group) for group in AgsContext.GEOMETRY_GROUPS}
     geometry_units = {
         group: AgsContext.geometry_units(group, source[group], ags_context.get_units(group))
-        for group in AgsContext.LINEAR_COLUMNS
+        for group in AgsContext.GEOMETRY_GROUPS
     }
     for column, value in ags_context.unresolved_crs():
         logger.warning(f"Could not determine CRS from {column}: {value}")
@@ -238,8 +238,8 @@ def prepare_measurements(
     """Link the rows of a measurement table to their collars and order them by hole and depth.
 
     Tables with SCPG_TESN are matched to the collars on LOCA_ID and the SCPG_TESN of the imported push, so that rows of
-    other pushes are never linked to a collar. Rows without a SCPG_TESN are never linked to a collar without a push,
-    such as a GEOL-only one. Location-level tables (e.g. GEOL) are matched on LOCA_ID only. Rows without a matching
+    other pushes are never linked to a collar. Rows with a missing SCPG_TESN don't fall back to matching by LOCA_ID
+    only, so they are dropped. Location-level tables (e.g. GEOL) are matched on LOCA_ID only. Rows without a matching
     collar are dropped. The table itself is left unchanged.
 
     :param table: The measurement table of an AGS group.
@@ -255,7 +255,7 @@ def prepare_measurements(
 
     missing_columns = [column for column in depth_columns.values() if column not in table.columns]
     if missing_columns:
-        logger.warning(f"Skipping AGS group {group}, it has no {', '.join(missing_columns)} column")
+        logger.warning(f"Skipping AGS group {group}, it has no {quoted_list(missing_columns)} column")
         return None
 
     keys = ["LOCA_ID", "SCPG_TESN"] if "SCPG_TESN" in table.columns else ["LOCA_ID"]
@@ -302,7 +302,7 @@ def collection_table(
     depths = measurements[list(evo_names)].rename(columns=evo_names)
     attributes = attribute_frame(measurements.drop(columns=["hole_index", *evo_names]), group)
     table = pd.concat([depths, attributes], axis=1)
-    # Set after the concat, which does not keep the attrs of its inputs
+    # Call describe_units after concat, as it sets unit metadata in table.attrs, which pandas can drop during concat
     describe_units(table, units or {}, group)
     return table
 
@@ -387,8 +387,11 @@ def prepare_horn(
 ) -> pd.DataFrame:
     """Link the HORN intervals to their collars, with their depths in the distance unit and their angles in degrees.
 
-    Rows without a numeric HORN_TOP above their HORN_BASE, HORN_INCL and HORN_ORNT are dropped with a warning, and
-    rows without a matching collar are dropped.
+    Rows are dropped:
+
+    - with a warning, when any of HORN_TOP, HORN_BASE, HORN_INCL or HORN_ORNT is not a finite number;
+    - with a warning, when HORN_TOP is not above HORN_BASE, i.e. its depth is greater than or equal to HORN_BASE;
+    - when they have no matching collar.
 
     :param horn_df: The HORN table, empty when the AGS file has none.
     :param units: The geometry units of the HORN table, from AgsContext.geometry_units.
@@ -401,7 +404,7 @@ def prepare_horn(
         return empty
     missing_columns = [column for column in ("LOCA_ID", *HORN_COLUMNS) if column not in horn_df.columns]
     if missing_columns:
-        logger.warning(f"Ignoring AGS group HORN, it has no {', '.join(missing_columns)} column")
+        logger.warning(f"Ignoring AGS group HORN, it has no {quoted_list(missing_columns)} column")
         return empty
 
     scaled = depths_in_unit(horn_df, ("HORN_TOP", "HORN_BASE"), units, distance_unit)
@@ -414,8 +417,8 @@ def prepare_horn(
     valid = np.isfinite(horn[list(HORN_COLUMNS)].to_numpy()).all(axis=1) & (horn["HORN_TOP"] < horn["HORN_BASE"])
     if not valid.all():
         logger.warning(
-            f"Ignoring {(~valid).sum()} HORN rows that do not have a numeric HORN_TOP above HORN_BASE, "
-            "HORN_INCL and HORN_ORNT"
+            f"Ignoring {(~valid).sum()} HORN rows with a non-finite HORN_TOP, HORN_BASE, HORN_INCL or HORN_ORNT, "
+            "or with HORN_TOP not above HORN_BASE"
         )
         horn = horn[valid]
 
@@ -464,8 +467,8 @@ def build_path(
             }
         ).astype(distance_dtypes)
         boundaries = boundaries[boundaries["distance"] > 0].drop_duplicates()
-        known = boundaries.merge(stations.drop_duplicates(), how="left", indicator=True)["_merge"]
-        stations = pd.concat([stations, boundaries[known.to_numpy() == "left_only"]], ignore_index=True)
+        known = boundaries.merge(stations.drop_duplicates(), how="left", indicator=True)["_merge"].to_numpy() == "both"
+        stations = pd.concat([stations, boundaries[~known]], ignore_index=True)
 
     stations = stations.sort_values(["hole_index", "distance"], kind="stable").reset_index(drop=True)
     path = orient_stations(stations, horn)
@@ -591,7 +594,7 @@ def select_first_pushes(scpg_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     return imported, skipped
 
 
-def quoted_list(values: pd.Series) -> str:
+def quoted_list(values: Iterable[object]) -> str:
     """Join values in quotes for a log message, e.g. "'2', '3' and '4'"."""
     quoted = [f"'{value}'" for value in values]
     if len(quoted) == 1:
@@ -630,7 +633,7 @@ def scale_lengths(values: pd.Series, column: str, units: dict[str, str], target_
     if source_unit is None or source_unit == target_unit:
         return values
     if source_unit not in METRES_PER_UNIT or target_unit not in METRES_PER_UNIT:
-        if not values.notna().any():
+        if values.isna().all():
             return values
         raise AgsFileInvalidException(
             f"Cannot convert {column} from {source_unit!r} to {target_unit!r} for shared geometry. "
@@ -690,7 +693,7 @@ def build_collars(
     tables: dict[str, pd.DataFrame],
     resolution: CoordinateResolution,
     units: dict[str, dict[str, str]],
-    record_warning: CollarWarning | None = None,
+    record_warning: OnCollarWarning | None = None,
 ) -> tuple[pd.DataFrame, str]:
     """Builds the collars, one per location, with the LOCA_ID as hole_id.
 
@@ -738,8 +741,8 @@ def build_collars(
     collars_df["hole_index"] = range(1, len(collars_df) + 1)
     collars_df["hole_id"] = collars_df["LOCA_ID"].astype(str)
     crs_unit = assign_coordinates(collars_df, resolution)
-    collars_df = exclude_unlocated_collars(collars_df, resolution.family, record_warning)
     family = resolution.family
+    collars_df = exclude_unlocated_collars(collars_df, family, record_warning)
     # exclude_unlocated_collars rejects the file when no hole has a coordinate pair
     assert family is not None
     report_missing_crs(collars_df, family, resolution.crs, record_warning)
@@ -760,7 +763,7 @@ def build_collars(
     collars_df["final_depth"] = collars_df["LOCA_ID"].map(depths).astype("float64")
 
     key_cols = ["LOCA_ID", "SCPG_TESN"]
-    other_cols = [c for c in collars_df.columns if c not in COLLAR_COLUMNS + key_cols]
+    other_cols = collars_df.columns.difference(COLLAR_COLUMNS + key_cols, sort=False).tolist()
     return collars_df[COLLAR_COLUMNS + key_cols + other_cols], distance_unit
 
 
@@ -768,7 +771,7 @@ def report_missing_crs(
     collars: pd.DataFrame,
     family: CoordinateFamily,
     shared_crs: ResolvedCrs | None,
-    warn: CollarWarning | None = None,
+    warn: OnCollarWarning | None = None,
 ) -> None:
     """Warn for the retained collars without a reference for their coordinate pair.
 
@@ -830,7 +833,7 @@ def assign_coordinates(collars_df: pd.DataFrame, resolution: CoordinateResolutio
 def exclude_unlocated_collars(
     collars_df: pd.DataFrame,
     family: CoordinateFamily | None,
-    record_warning: CollarWarning | None = None,
+    record_warning: OnCollarWarning | None = None,
 ) -> pd.DataFrame:
     """Drop the collars without finite x and y, renumber the rest, and fail when no collar is located.
 
@@ -879,7 +882,7 @@ def assign_elevations(
     family: CoordinateFamily,
     units: dict[str, str],
     distance_unit: str,
-    record_warning: CollarWarning | None = None,
+    record_warning: OnCollarWarning | None = None,
 ) -> None:
     """Assign the elevation field associated with the selected coordinate family."""
     column = COORDINATE_COLUMNS[family].elevation

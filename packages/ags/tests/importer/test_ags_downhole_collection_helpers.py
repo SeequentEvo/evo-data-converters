@@ -222,7 +222,7 @@ class TestMeasurements:
                 is None
             )
 
-        assert "it has no SCPT_DPTH column" in caplog.text
+        assert "it has no 'SCPT_DPTH' column" in caplog.text
 
     def test_location_level_group_uses_first_collar(self, collars):
         table = pd.DataFrame({"LOCA_ID": ["BH01"], "GEOL_TOP": [0.0], "GEOL_BASE": [1.0]})
@@ -413,7 +413,7 @@ class TestPrepareHorn:
             result = prepare_horn(horn, units, self.collars, "m")
 
         assert result.values.tolist() == [[1, 0.0, 5.0, 60.0, 30.0]]
-        assert "Ignoring 3 HORN rows that do not have a numeric HORN_TOP above HORN_BASE" in caplog.text
+        assert "Ignoring 3 HORN rows with a non-finite HORN_TOP, HORN_BASE, HORN_INCL or HORN_ORNT" in caplog.text
 
     def test_missing_columns_ignore_the_group_with_a_warning(self, caplog):
         horn = pd.DataFrame({"LOCA_ID": ["BH01"], "HORN_TOP": [0.0], "HORN_BASE": [5.0], "HORN_INCL": [60.0]})
@@ -423,7 +423,7 @@ class TestPrepareHorn:
 
         assert result.empty
         assert result.columns.tolist() == ["hole_index", "HORN_TOP", "HORN_BASE", "dip", "azimuth"]
-        assert "Ignoring AGS group HORN, it has no HORN_ORNT column" in caplog.text
+        assert "Ignoring AGS group HORN, it has no 'HORN_ORNT' column" in caplog.text
 
     def test_empty_table_has_no_intervals(self):
         result = prepare_horn(pd.DataFrame(), {}, self.collars, "m")
