@@ -18,6 +18,7 @@
 # PACKAGE-SPECIFIC MAINTAINERS
 # =============================================================================
 
+packages/ags/                 @SeequentEvo/ags-maintainers
 packages/common/              @SeequentEvo/data-converters-common-maintainers
 packages/duf/                 @SeequentEvo/duf-maintainers
 packages/gocad/               @SeequentEvo/gocad-maintainers
