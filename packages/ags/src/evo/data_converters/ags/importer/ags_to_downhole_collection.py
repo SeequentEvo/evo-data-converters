@@ -265,9 +265,10 @@ def prepare_measurements(
 
     unmatched = measurements["hole_index"].isna()
     if unmatched.any():
-        logger.warning(f"Dropping {unmatched.sum()} rows with unmatched LOCA_ID in measurement table {group}")
+        logger.warning(f"Dropping {unmatched.sum()} rows with unmatched collar key in measurement table {group}")
         measurements = measurements[~unmatched]
         if measurements.empty:
+            logger.debug(f"AGS group {group} has no rows linked to a collar, skipping")
             return None
 
     depths = {

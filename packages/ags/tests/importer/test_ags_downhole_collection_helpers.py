@@ -207,12 +207,16 @@ class TestMeasurements:
 
         assert result is not None
         assert result["LOCA_ID"].tolist() == ["BH01"]
-        assert "Dropping 1 rows with unmatched LOCA_ID in measurement table SCPT" in caplog.text
+        assert "Dropping 1 rows with unmatched collar key in measurement table SCPT" in caplog.text
 
-    def test_all_unmatched_rows_return_none(self, collars):
-        table = pd.DataFrame({"LOCA_ID": ["MISSING"], "SCPT_DPTH": [1.0]})
+    def test_unmatched_push_key_returns_none_and_logs_the_unmatched_collar_key(self, collars, caplog):
+        table = pd.DataFrame({"LOCA_ID": ["BH01"], "SCPG_TESN": ["MISSING"], "SCPT_DPTH": [1.0]})
 
-        assert prepare_measurements(table, "SCPT", {"distance": "SCPT_DPTH"}, collars) is None
+        with caplog.at_level(logging.WARNING):
+            result = prepare_measurements(table, "SCPT", {"distance": "SCPT_DPTH"}, collars)
+
+        assert result is None
+        assert "Dropping 1 rows with unmatched collar key in measurement table SCPT" in caplog.text
 
     def test_empty_or_missing_depth_table_returns_none(self, collars, caplog):
         with caplog.at_level(logging.WARNING):
@@ -241,7 +245,7 @@ class TestMeasurements:
 
         assert result is not None
         assert result["LOCA_ID"].tolist() == ["BH01"]
-        assert "Dropping 1 rows with unmatched LOCA_ID in measurement table SCPT" in caplog.text
+        assert "Dropping 1 rows with unmatched collar key in measurement table SCPT" in caplog.text
 
 
 def horn_intervals(*rows: tuple[int, float, float, float, float]) -> pd.DataFrame:
