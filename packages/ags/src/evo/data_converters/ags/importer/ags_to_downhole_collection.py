@@ -10,6 +10,7 @@
 #  limitations under the License.
 
 from collections.abc import Callable, Iterable, Mapping
+from heapq import heappop, heappush
 from math import isclose
 
 import numpy as np
@@ -501,14 +502,47 @@ def orient_stations(stations: pd.DataFrame, horn: pd.DataFrame | None) -> pd.Dat
     azimuth = np.full(len(oriented), DEFAULT_AZIMUTH)
 
     if horn is not None and not horn.empty:
-        candidates = oriented[["hole_index", "distance"]].reset_index().merge(horn, on="hole_index")
-        distance = candidates["distance"]
-        inside = candidates[(candidates["HORN_TOP"] < distance) & (distance <= candidates["HORN_BASE"])]
-        deepest = inside.sort_values(["index", "HORN_TOP"]).drop_duplicates(subset=["index"], keep="last")
-        rows = deepest["index"].to_numpy()
-        matched[rows] = True
-        dip[rows] = deepest["dip"].to_numpy()
-        azimuth[rows] = deepest["azimuth"].to_numpy()
+        horn_by_hole = {hole_index: intervals for hole_index, intervals in horn.groupby("hole_index", sort=False)}
+        all_distances = oriented["distance"].to_numpy(dtype=float)
+        for hole_index, hole_stations in oriented.groupby("hole_index", sort=False):
+            intervals = horn_by_hole.get(hole_index)
+            if intervals is None:
+                continue
+
+            tops = intervals["HORN_TOP"].to_numpy(dtype=float)
+            bases = intervals["HORN_BASE"].to_numpy(dtype=float)
+            dips = intervals["dip"].to_numpy(dtype=float)
+            azimuths = intervals["azimuth"].to_numpy(dtype=float)
+            valid = ~np.isnan(tops) & ~np.isnan(bases) & (tops < bases)
+            interval_order = np.flatnonzero(valid)[np.argsort(tops[valid], kind="stable")]
+            station_rows = hole_stations.index.to_numpy()
+            station_order = station_rows[np.argsort(all_distances[station_rows], kind="stable")]
+
+            active = np.zeros(len(intervals), dtype=bool)
+            highest_top: list[tuple[float, int, int]] = []
+            earliest_base: list[tuple[float, int]] = []
+            next_interval = 0
+            for row in station_order:
+                distance = all_distances[row]
+                if not np.isfinite(distance):
+                    continue
+                while next_interval < len(interval_order) and tops[interval_order[next_interval]] < distance:
+                    interval = interval_order[next_interval]
+                    if bases[interval] >= distance:
+                        active[interval] = True
+                        heappush(highest_top, (-tops[interval], -interval, interval))
+                        heappush(earliest_base, (bases[interval], interval))
+                    next_interval += 1
+                while earliest_base and earliest_base[0][0] < distance:
+                    _, interval = heappop(earliest_base)
+                    active[interval] = False
+                while highest_top and not active[highest_top[0][2]]:
+                    heappop(highest_top)
+                if highest_top:
+                    interval = highest_top[0][2]
+                    matched[row] = True
+                    dip[row] = dips[interval]
+                    azimuth[row] = azimuths[interval]
         if outside := int((~matched & ~no_length).sum()):
             logger.info(f"{outside} path stations outside HORN intervals, assuming vertical")
 
