@@ -353,11 +353,16 @@ def is_numeric_attribute(series: pd.Series) -> bool:
 def hole_chunks(hole_index: pd.Series, holes: pd.Series | None = None) -> pd.DataFrame:
     """Locate the rows of each hole in a table that is sorted by hole_index.
 
-    :param hole_index: The hole_index of each row of the table.
+    The offsets assume that the rows of each hole are contiguous and in increasing hole_index order.
+
+    :param hole_index: The hole_index of each row of the table, sorted in increasing order.
     :param holes: When given, every one of these holes gets a chunk, with a count of zero when it has no rows.
         Otherwise only the holes with rows do.
     :return: The hole_index, offset and count of each chunk, with the data types of the Downhole Collection tables.
+    :raises ValueError: If hole_index is not sorted.
     """
+    if not hole_index.is_monotonic_increasing:
+        raise ValueError("hole_index must be sorted in increasing order to locate the rows of each hole")
     counts = hole_index.value_counts()
     if holes is not None:
         counts = counts.reindex(holes.to_numpy(), fill_value=0)

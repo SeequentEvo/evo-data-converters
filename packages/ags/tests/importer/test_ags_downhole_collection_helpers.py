@@ -169,6 +169,10 @@ class TestHoleChunks:
         assert result["offset"].tolist() == [0, 0]
         assert result["count"].tolist() == [0, 0]
 
+    def test_unsorted_hole_indices_are_rejected(self):
+        with pytest.raises(ValueError, match="hole_index must be sorted in increasing order"):
+            hole_chunks(pd.Series([2, 1]))
+
 
 class TestMeasurements:
     @pytest.fixture
