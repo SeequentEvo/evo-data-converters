@@ -11,7 +11,7 @@ authors = [
 
 dependencies = [
     "evo-data-converters-common>=0.5.0",
-    "resqpy==5.2.0",
+    "resqpy==5.2.3",
 ]
 
 [project.urls]

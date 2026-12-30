@@ -18,6 +18,7 @@ Evo is powered by Seequent, a Bentley organisation.
 ## Pre-requisites
 
 - Python 3.11 or newer
+- NumPy 2.x and PyArrow 26.x
 
 ## Installation
 
